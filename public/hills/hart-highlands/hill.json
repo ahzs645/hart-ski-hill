@@ -1,0 +1,142 @@
+{
+  "format": 1,
+  "id": "hart-highlands",
+  "name": "Hart Highlands Ski Hill",
+  "shortName": "Hart Highlands",
+  "region": "Prince George, British Columbia, Canada",
+  "operator": "Hart Highlands Winter Club",
+  "website": "https://www.hartskihill.com/",
+  "wikidata": "Q5674166",
+  "center": {
+    "lon": -122.7939647,
+    "lat": 53.9835313
+  },
+  "terrain": {
+    "file": "terrain.bin",
+    "width": 300,
+    "height": 278,
+    "encoding": "int16-decimetres",
+    "baseElevation": 701.7,
+    "pixelSize": 2,
+    "utm": {
+      "zone": 10,
+      "northern": true,
+      "west": 513239.5,
+      "north": 5981995.5
+    },
+    "bounds": {
+      "west": -122.7981141,
+      "south": 53.9811184,
+      "east": -122.7889703,
+      "north": 53.9861134
+    },
+    "stats": {
+      "minElevation": 711.1,
+      "maxElevation": 760.6,
+      "reliefM": 49.6,
+      "meanElevation": 734,
+      "gridMinElevation": 701.7,
+      "gridMaxElevation": 777.9,
+      "areaM2": 82953.5,
+      "areaHa": 8.3,
+      "areaAcres": 20.5,
+      "meanSlopeDeg": 13.8,
+      "steepestSlopeDegP95": 27.6,
+      "maxSlopeDeg": 50.8,
+      "gridWidth": 300,
+      "gridHeight": 278,
+      "gridSpacingM": 2,
+      "gridExtentM": {
+        "width": 598,
+        "height": 554
+      }
+    }
+  },
+  "boundary": {
+    "file": "boundary.geojson"
+  },
+  "forest": {
+    "file": "forest.geojson"
+  },
+  "buildings": {
+    "file": "buildings.geojson"
+  },
+  "roads": {
+    "file": "roads.geojson"
+  },
+  "runs": {
+    "file": "runs.geojson"
+  },
+  "lifts": {
+    "file": "lifts.geojson"
+  },
+  "stats": {
+    "runs": 12,
+    "runsByDifficulty": {
+      "easy": 6,
+      "intermediate": 5,
+      "advanced": 1,
+      "expert": 0,
+      "other": 0
+    },
+    "lifts": 3,
+    "liftsByType": {
+      "drag_lift": 3
+    },
+    "totalPisteM": 2029.8,
+    "totalPisteKm": 2.03,
+    "totalLiftM": 407,
+    "longestRunM": 304,
+    "longestRunOsmWayId": 1429139078,
+    "maxLiftRiseM": 43.6,
+    "verticalDropM": 49.6,
+    "summitElevation": 760.6,
+    "baseElevation": 711.1,
+    "areaHa": 8.3,
+    "areaAcres": 20.5
+  },
+  "attribution": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap contributors",
+      "data": "Ski runs, lifts, hill boundary, forest, buildings and surrounding roads",
+      "licence": "Open Database License (ODbL) 1.0",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "lidarbc",
+      "name": "LiDARBC 2024 1 m DEM",
+      "data": "Bare-earth terrain elevation (downsampled to 2 m grid)",
+      "licence": "Open Government Licence – British Columbia",
+      "url": "https://www2.gov.bc.ca/gov/content/data/geographic-data-services/lidarbc"
+    },
+    {
+      "id": "hrdem",
+      "name": "Natural Resources Canada HRDEM mosaic",
+      "data": "Surrounding ground, and trees found in the 1 m surface minus ground",
+      "licence": "Open Government Licence - Canada",
+      "url": "https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b"
+    }
+  ],
+  "sources": {
+    "osm": "OpenStreetMap Overpass extract for the Hart Highlands area",
+    "dem": "LiDARBC 2024 1 m LiDAR DEM tiles 093g096_4_4_2, 093g096_4_4_4, 093g097_3_3_3, 093g097_3_3_1 (UTM 10N, EPSG:26910), mosaicked and downsampled to 2 m"
+  },
+  "surroundings": {
+    "file": "surroundings.bin",
+    "grid": 360,
+    "cellM": 16,
+    "x": -2581.0,
+    "z": -2603.0
+  },
+  "trees": {
+    "file": "trees.bin",
+    "count": 24023,
+    "x": -901.0,
+    "z": -923.0,
+    "spanM": 2400
+  },
+  "neighbourhood": {
+    "file": "neighbourhood.json"
+  }
+}

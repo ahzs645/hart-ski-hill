@@ -1,0 +1,226 @@
+# Hart Ski Hill
+
+A self-contained ski-hill web app: an interactive winter trail map, a ski router, terrain metadata, and a rideable 3D ski hill. **Hart Highlands Ski Hill** in Prince George, British Columbia is the first hill package.
+
+Built with Vite + TypeScript + three.js. No backend, and nothing fetched beyond the hill package's own static files.
+
+## Quick start
+
+```bash
+npm install
+npm run dev        # local dev server (Vite)
+npm run build      # typecheck + production build into dist/
+npm run preview    # serve the production build
+npm test           # unit tests (Vitest)
+npm run typecheck  # tsc --noEmit
+npm run smoke      # browser smoke test against dist/ (build first)
+npm run check      # typecheck + unit tests + build + smoke
+```
+
+The site uses a relative base (`./`) and resolves every hill file from `import.meta.env.BASE_URL`, so `dist/` can be hosted at a domain root or any sub-path.
+
+## What is in the app
+
+### Trail map
+
+- 2D canvas trail map on a winter map drawn from the hill's own data (`src/map/winterBasemap.ts`): shaded LiDAR ground with 5 m contours, every tree found in the LiDAR, and OpenStreetMap roads and houses. It reaches past the hill on every side, so no view runs off its edge.
+- Runs in their difficulty colour on white groomed snow at the width the ride uses, with arrows downhill; lifts as a solid red line with a bar at each tower, filled where you board and open where you get off; the planned route in violet. Names move along their line rather than cover each other.
+- Pan, wheel zoom, double-click to fit, zoom controls, hover tooltips and click-to-select features.
+- Sidebar feature browser for every run and lift, with a detail card on selection.
+- Layer toggles for runs, lifts, labels, boundary, forest and buildings/roads.
+- **Ski map support**: if a hill package declares a `skimap` image in `hill.json`, the map background can be switched to it. Without one the choice is not shown.
+
+### Ski router
+
+- Directed graph of runs (downhill, ordered feature start → end), lifts (uphill, base → top) and short traverse/skate connectors between nearby trails.
+- Edge costs are time estimates: run speed by difficulty, lift speed plus a boarding wait, and a walking/skating speed for traverses and access from/to the chosen start and finish.
+- Dijkstra least-time route with grouped steps (ski run, lift, traverse, access), per-step time and distance, total distance/time, total ascent/descent, and an elevation profile.
+- Route planner: pick start and finish from Summit/Base, every run top/bottom and every lift base/top, or pick arbitrary points on the map. The route is drawn on the trail map and its steps link to the selected feature.
+
+### 3D ride
+
+- **Real ground to the horizon**: the hill's 2 m terrain, joined without a step to a 16 m grid of the 5.7 km around it, with 24,023 trees, 675 houses and the roads in a 2.4 km square. Trees stand where the LiDAR surface found them; heights above 8 m are drawn at half, because the models look coarse when stretched.
+- **Snow**: grooves that follow each run, powder beside them, and the marks the rider leaves. Runs are marked by poles in their difficulty colour.
+- **Light**: one low sun with live shadows near the rider and baked ones beyond, haze that takes the colour of the sky behind it, sun rays, glow, contact shading and a light colour grade. The sun's bearing is chosen for the look and is further north than a real ski-season sun.
+- **Rider**: a jointed figure on a snowboard, or on skis (`Z`, remembered between visits), that carves, slides, ploughs, pushes, spins, grabs, rides backwards and falls.
+- **Slower machines**: when frames take over 22 ms, the ride lowers its sharpness, then turns contact shading off. Touch devices start with smaller shadows and textures.
+- **Board and skis ride differently** (`riding.ts`). The gear points one way and the rider moves another, and the edges turn the second towards the first. A board slides sideways to a stop, on its heels or on its toes when steered right; it is slower from edge to edge, can catch an edge, and pushes along the flat with one foot. Skis snowplough, or stop sideways when steered at speed; they turn tighter and push harder, with both poles. `Shift` on the snow turns either one backwards (switch).
+- **Difficulty you can feel** (`hill/grooming.ts`): harder runs are narrower and firmer, so they hold an edge less and take longer to stop on. On firm snow above about 60 km/h, throwing a board from one edge to the other catches it. Widths and firmness are this game's reading of the difficulty, not survey data. Moguls appear only on a run whose data says it has them; no Hart run does.
+- **In the air**: the rider leaves the snow by themself where it drops away fast enough. `A`/`D` spin, and letting go finishes the turn. 180s, 360s and more score, with `+100` for a grab. Landing sideways or too hard is a fall, as is hitting a tree fast. **Falls** can be turned off in the pause panel.
+- **Terrain Park**: three rails to slide (steer to turn across them) and two jumps. The map says only that there is a park; its rails and jumps are made up.
+- Boost meter, off-piste drag, snow spray, and trees that dissolve when they come between the camera and the rider.
+- **Touch**: the left thumb steers from wherever it lands, up to tuck and down to brake. The right has Jump (hold, let go), Boost, and Switch, which becomes Grab in the air. A button appears at the bottom of a lift. The layout follows the last input used, and works upright and sideways. There is no gamepad support.
+- **Hold-to-wind jump**: hold `Space` on the snow to crouch and charge, release to pop (longer holds pop higher). **Grab** with `Shift`/`J`/`K` in the air.
+- **Abilities**: `G` **Wing** (hop into the air and glide with reduced gravity), `F` **Suit** (wingsuit: faster, floatier airs), `Q` **Drink** (speed burst and fast boost refill). Each shows a live meter and cooldown in the HUD.
+- **Ride School** on first entry: one small line that names the next thing to try (steer, jump, tuck), in keys or thumbs, until each is done or it is closed.
+- `V` look back, `L` ride the nearest lift to the top (press again or `Space` to dismount), `X` lie down to rest, `H` hide/show the HUD, `C` cycle chase/wide/first-person cameras, `R` respawn, `Esc` or the pause button pauses.
+- **Pause panel** (pause pill or `Esc`): freezes the timer and simulation, shows all controls and buttons for respawn, camera, sound, tuner and trail map.
+- **Tuner** (`T`): live sliders for gravity, drag, turning and boost strength.
+- **Replay** (`P`): replays the last ~40 seconds of riding from a ring buffer; **Clip** (`Y`): records the 3D canvas to a downloadable WebM clip (15 s max).
+- **Sound** (`U` mute): wind and edge hiss that follow the speed, and cues for boost, jumps, landings, falls and tricks, all made with Web Audio. Music plays if you add some (below).
+- The ride fills the window; the page header and sidebar return with the trail map (`M`, or the map button in the run pill). Top left: pause, run, respawn and map. Top centre: timer. Top right: a round minimap of the same winter map, with the way ahead always up, N just inside its rim, and a red sign towards the nearest lift when none is on it. Bottom left: boost, speed and Wing; Suit, Drink and the score appear only when they apply. Altitude and drop are in the pause panel.
+- Default spawn is **Terrain Park**; also starts from the longest easy run (fallback), a selected run in the trail map ("Ride this run in 3D"), or the planned route ("Ride this route in 3D") with the route shown on the terrain and minimap.
+
+### Terrain metadata
+
+Displayed in the sidebar and stored in the hill package:
+
+- Vertical drop, summit/base elevation, area, piste length, longest run, run difficulty mix and lift counts.
+- Heightfield grid size, pixel size, extent, encoding, UTM zone/origin, WGS 84 bounds, centre, elevation range, mean slope, 95th-percentile steepest slope and surrounding building/road counts.
+- Data source attribution and licences.
+
+## Repository layout
+
+```
+index.html                 entry HTML shell
+src/
+  main.ts                  boots the app, loads the hill package, shows loading/error states
+  ui/app.ts                app shell: trail map, route planner, metadata, layers, tabs, ride launch
+  index.ts                 what another app imports
+  styles.css               the app around the map and the ride
+  map.css, ride.css        the trail map's canvas; the ride and its HUD
+  hill/
+    types.ts               hill.json and GeoJSON-derived data types
+    projection.ts          WGS 84 ↔ local metres via hill-local UTM coordinates
+    grooming.ts            how wide and firm each difficulty is
+    format.ts              difficulty/lift labels, colours, distance/time formatters
+    loadHill.ts            fetches a hill package and builds the runtime Hill model
+    places.ts              where routes and rides start and end
+    router.ts              SkiRouter graph, Dijkstra route solver, steps and elevation profile
+    *.test.ts              projection and router tests
+  terrain/
+    terrain.ts             Int16 decimetre heightfield decoding, bilinear sampling, slope/normals
+    surroundings.ts        the land around a hill: coarse ground and canopy, trees, and the seam
+    terrain.test.ts
+  map/
+    winterBasemap.ts       the winter map: shaded ground, contours, trees, roads, houses
+    mapRenderer.ts         2D renderer: winter map or ski map image, runs, lifts,
+                           boundary, labels, route, pins, player, scale bar, hit testing
+    mapView.ts             interactive pan/zoom/click/hover canvas controller
+  game/
+    rideView.ts            the ride: abilities, scoring, lift rides, replay, clip, tuner,
+                           Ride School, cameras, HUD, minimap
+    riding.ts              how a board and skis move: edges, slides, air, rails, falls (no drawing)
+    controls.ts            keys and thumbs, as one set of inputs
+    rider.ts               the jointed rider, snowboard, skis, Wing and Suit
+    world/                 ground, jumps and moguls, snow shader, run field, what the rider feels
+                           of it all (rideGround.ts), tracks, spray, forest, village and
+                           lifts, light, sky, baked shadows, the trees (ownTrees.ts), and the image finishing (post.ts)
+    audio.ts               wind, snow and cues made with Web Audio; music if there is any
+scripts/
+  build-hart-data.mjs      rebuilds public/hills/hart-highlands from OSM + LiDARBC DEM extracts
+  build_surroundings.py    adds the surrounding ground, trees, houses and roads to the package
+  smoke.mjs                Playwright smoke test of dist/ writing screenshots to artifacts/
+public/hills/hart-highlands/
+  hill.json                hill metadata, terrain info, stats, attribution
+  terrain.bin              Int16 little-endian heights in decimetres above baseElevation
+  runs.geojson             piste lines with difficulty, length and drop properties
+  lifts.geojson            lift lines with aerialway type, length and rise properties
+  boundary.geojson         hill boundary polygon
+  forest.geojson           forest/woodland polygons
+  buildings.geojson        surrounding building footprints (optional layer)
+  roads.geojson            surrounding road/track lines (optional layer)
+  surroundings.bin         360 × 360 cells at 16 m: ground, tree cover, tree height
+  trees.bin                24,023 trees: position, height, crown
+  neighbourhood.json       houses and roads in the 2.4 km square
+```
+
+### Using it in another app
+
+[PGMaps](https://github.com/ahzs645/PGMaps) has this repository as a submodule and compiles its source, so `/dev/ski-hills` there shows the same trail map and ride with PGMaps' own lists, buttons and legend.
+
+- `src/index.ts`: `loadHill(url)`, `SkiRouter`, `SkiMapView`, `hillPlaces` and the colours the map is drawn in. Import `src/map.css` with it.
+- `src/game/rideView.ts` and `src/ride.css`: the ride. Apart, because it brings three.js.
+- The ride's buttons and panels take their look from `--ride-*` names set on any element around it: `--ride-surface`, `-text`, `-soft`, `-edge`, `-well`, `-accent`, `-shadow`, `-round`, `-corner`, `-font`, and `--ride-panel-*` for the pause panel. `src/ride.css` lists them with this app's own values.
+
+### Music and ski map images
+
+None is included. Tracks put in `public/music/` play on the ride, and a hill can name a ski map image (`skimap`, below). Git ignores both, so that nothing without a licence is committed by accident. `npm run build` does copy them into `dist/`: never publish a build that holds a file you have no right to share.
+
+The look of the ride is modelled on [Bonvo Ride](https://bonvo.ski), a commercial product. None of its code, models, images or music is here.
+
+The address can say where to start: `?view=ride` opens the ride, `?run=<OpenStreetMap way>` the top of that run (`src/openAt.ts`).
+
+## Hill package format
+
+A hill lives in `public/hills/<id>/` and is loaded by `loadHill(url)`, where `url` gives the address of each file in it. `hill.json` carries:
+
+- `format`, `id`, `name`, `shortName?`, `region?`, `operator?`, `website?`, `wikidata?`, `center {lon, lat}`.
+- `terrain`: `file`, `width`, `height`, `encoding: "int16-decimetres"`, `baseElevation` (metres), `pixelSize` (metres), `utm {zone, northern, west, north}` for the grid's north-west corner, `bounds`, and `stats`.
+- `runs` / `lifts`: `{ file }` pointing at GeoJSON `LineString` collections. Runs are ordered top → bottom; lifts are ordered base → top. Optional run properties `widthM` and `moguls: true` (from OSM `width` and a mogul `piste:grooming`) override the usual width and add moguls. Feature properties include `id`, `difficulty` (runs) or `aerialway` (lifts), optional `name`, `lengthM`, `dropM`/`riseM`, elevations and `osmWayId`.
+- `boundary?`: `{ file }` Polygon GeoJSON.
+- `forest?`: `{ file }` Polygon GeoJSON.
+- `buildings?`: `{ file }` Polygon GeoJSON with `id`, `osmWayId`, optional `name`, `building` and `heightM` properties (drawn on the 2D map and extruded as simple flat-shaded blocks in 3D).
+- `roads?`: `{ file }` LineString GeoJSON with `id`, `osmWayId`, optional `name`, `highway` and `surface` properties (drawn as winter-map roads and 3D snow tracks).
+- `skimap?`: optional ski map image configuration:
+
+  ```json
+  "skimap": {
+    "image": "skimap.png",
+    "bounds": { "west": -122.80, "south": 53.981, "east": -122.788, "north": 53.987 },
+    "attribution": "Ski map © …",
+    "note": "Optional note shown under the layer controls"
+  }
+  ```
+
+  `image` is resolved relative to `public/hills/<id>/`. If `bounds` is omitted, the image is drawn stretched across the terrain grid extent. If the image fails to load, the map falls back to the terrain background.
+
+Terrain heights are decoded as `baseElevation + int16 / 10` with a 2D array of `width * height` little-endian values row-major from north to south. Coordinates in the runtime model are local metres: `x` east from the grid's west edge, `z` south from the grid's north edge.
+
+### Adding a hill
+
+1. Generate or provide the files above under `public/hills/<id>/`.
+2. Add an option/entry point that calls `loadHill` with the addresses of its files (`src/main.ts` loads `hart-highlands`).
+3. Add attribution entries in `hill.json` for every data source used.
+
+## Hart Highlands data and provenance
+
+The committed Hart Highlands package in `public/hills/hart-highlands/` was generated by `scripts/build-hart-data.mjs` from the first two sources below, and `scripts/build_surroundings.py` added the land around it:
+
+| Source | What it provides | Licence |
+| --- | --- | --- |
+| [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) | Ski runs, lifts, hill boundary (`landuse=winter_sports`) and forest polygons | ODbL 1.0 |
+| [LiDARBC 2024 1 m DEM](https://www2.gov.bc.ca/gov/content/data/geographic-data-services/lidarbc) | Bare-earth terrain elevations (downsampled to a 2 m grid) | Open Government Licence – British Columbia |
+| [NRCan HRDEM mosaic](https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b) | Surrounding ground; trees, from the 1 m surface minus the ground | Open Government Licence – Canada |
+
+Hill summary: 8.3 ha / 20.5 acres, summit 760.6 m, base 711.1 m, 49.6 m vertical drop, 12 runs (6 easy, 5 intermediate, 1 advanced; 2.03 km of piste, longest 304 m), 3 drag lifts (407 m total), plus 116 surrounding OSM building footprints and 28 road segments clipped to the terrain grid. Only one run has a published name in OSM ("Terrain Park"); unnamed runs and lifts are labelled by difficulty/type with an ordinal (e.g. "Easy run 6", "Drag lift 2"). Terrain grid: 300 × 278 cells at 2 m (598 m × 554 m), WGS 84 / UTM zone 10N.
+
+Raw extracts are not committed; the build script takes local paths:
+
+```bash
+node scripts/build-hart-data.mjs \
+  --osm /path/to/osm.json \
+  --dem /path/to/dem24.tif \
+  --out public/hills/hart-highlands
+uv run scripts/build_surroundings.py --osm /path/to/osm.json   # after it: hill.json is rewritten above
+```
+
+`--osm` expects an Overpass-style JSON extract with nodes and ways for the hill; `--dem` expects a 1 m bare-earth GeoTIFF in UTM zone 10N (EPSG:26910), as produced by LiDARBC. `HART_OSM`, `HART_DEM` and `--out` are optional alternatives (see the script header). The script requires the `geotiff` package (already a devDependency).
+
+Attribution for every source is embedded in `hill.json` and rendered in the app's Sources panel.
+
+## Testing
+
+- `npm test` runs the Vitest unit suite: coordinate projection, terrain heightfield sampling/slope, hill package loading, router routing (summit → base descent, base → summit lift, cross-trail traverse), the trees, the land around the hill, the run field, baked shadows, snow tracks, the rider's joints, the handling of board and skis, and a ride down every Hart run on both.
+- `npm run smoke` serves `dist/` on an ephemeral port, opens it in headless Chromium via `playwright-core`, and checks:
+  - trail map canvas, hill stats, terrain metadata, run/lift lists and default planned route with elevation profile;
+  - feature selection, base → summit lift routing, map point picking, swap/clear/find route, layer toggles (including buildings & roads), the trees on the winter map;
+  - Ride School tutorial, progress bar, active prompt and skip; hold-to-wind jump, grab trick scoring, skier acceleration/timer, Wing/Suit/Drink abilities, look back, lie down/stand up, pause panel freezing the timer, HUD toggle, tuner sliders, sound mute, replay start/exit, clip recording start/stop, camera cycle, lift ride start/dismount and return to the map;
+  - braking to a stop, switch, skis and the falls setting; then a ride on a phone-sized screen by two-finger touch;
+  - launching a ride along the planned route;
+  - mobile viewport layout (no horizontal overflow) and mobile ride view;
+  - zero console errors, page errors, failed requests or HTTP error responses.
+- Screenshots are written to `artifacts/` (`smoke-map.png`, `smoke-map-detail.png`, `smoke-ride-school.png`, `smoke-ride.png`, `smoke-mobile.png`, `smoke-mobile-ride.png`). Both `dist/` and `artifacts/` are git-ignored.
+- Chrome is discovered from `CHROME_PATH`, standard install paths, or a Playwright browser cache; set `CHROME_PATH` if needed.
+
+## Design notes and limits
+
+- The router is a simple time-weighted graph intended for planning; it assumes runs are skiable top → bottom and lifts carry riders base → top. It does not model lift queues, closures or avalanche terrain.
+- The 3D ride is an arcade model, not a ski-simulation physics engine: trees slow and push the skier, buildings/lift towers are visual, and skiers stay within the terrain grid. The lift key rides a lift line to the top rather than simulating chairs.
+- Replay uses a ~40-second state ring buffer; clip recording depends on `HTMLCanvasElement.captureStream`/`MediaRecorder` (WebM, downloaded to the browser's downloads folder) and falls back with a toast where unsupported.
+- One hill at a time is loaded by the current app shell; the data loader and runtime model accept any conforming hill package.
+- Hills without a `skimap` entry in `hill.json`, Hart among them, show no choice of background.
+
+## Licence
+
+Code: MIT (see `LICENSE`). Derived Hart Highlands data retains the source licences listed above (ODbL 1.0 for OpenStreetMap data; OGL-BC for LiDARBC terrain; OGL-Canada for HRDEM).

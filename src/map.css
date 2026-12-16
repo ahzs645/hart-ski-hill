@@ -1,0 +1,24 @@
+/* The trail map's canvas. It fills the element it is put in. */
+
+.map-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+}
+
+.map-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.map-canvas.is-hovering-feature {
+  cursor: pointer;
+}
+
+/* On the element around the map while a point is being chosen. */
+.is-picking > .map-canvas,
+.is-picking > .map-canvas.is-hovering-feature {
+  cursor: crosshair;
+}

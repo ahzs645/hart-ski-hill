@@ -1,0 +1,580 @@
+/**
+ * How a board and a pair of skis ride. Speed is a direction as well as an amount:
+ * the gear points one way, the rider moves another, and the edges turn the second
+ * towards the first. Turns, skids, stops and caught edges all come from that.
+ *
+ * No drawing and no browser here. Lengths are metres, times seconds, angles radians;
+ * heading h points along (sin h, cos h) in (x east, z south), so right is (-cos h, sin h)
+ * and turning right makes the heading smaller.
+ */
+
+import type { Vec2 } from '../hill/types';
+import type { Gear } from './rider';
+
+export interface Surface {
+  /** 1 on a groomed run, 0 in powder. */
+  groomed: number;
+  /** 0 soft, 1 hard. */
+  firm: number;
+}
+
+/** The top of a rail, from one end to the other. */
+export interface Rail {
+  a: { x: number; y: number; z: number };
+  b: { x: number; y: number; z: number };
+}
+
+export interface RideGround {
+  heightAt(x: number, z: number): number;
+  slopeAt(x: number, z: number): { slopeX: number; slopeZ: number };
+  surfaceAt(x: number, z: number): Surface;
+  clamp(p: Vec2): Vec2;
+  /** The tree the rider is inside of, if any. */
+  treeAt(x: number, z: number): { x: number; z: number; reach: number } | null;
+  rails: Rail[];
+}
+
+export interface RideInput {
+  /** -1 left to 1 right. */
+  steer: number;
+  tuck: boolean;
+  brake: boolean;
+  boost: boolean;
+  /** A grab in the air; on the snow, a half turn into or out of switch. */
+  grab: boolean;
+}
+
+export interface RideExtras {
+  wing: boolean;
+  suit: boolean;
+}
+
+export interface RideTuning {
+  gravityScale: number;
+  dragScale: number;
+  turnScale: number;
+  boostStrength: number;
+  falls: boolean;
+}
+
+export type FallCause = 'tree' | 'edge' | 'landing' | 'impact';
+
+export type RideEvent =
+  | { type: 'takeoff' }
+  | { type: 'land'; spinDeg: number; grabbed: boolean; switched: boolean; airTime: number }
+  | { type: 'rail' }
+  | { type: 'rail-end'; metres: number }
+  | { type: 'pivot' }
+  | { type: 'push' }
+  | { type: 'bump'; cause: FallCause }
+  | { type: 'fall'; cause: FallCause }
+  | { type: 'up' };
+
+const G = 9.81;
+export const MAX_SPEED = 34;
+const STEP = 1 / 120;
+const HALF_TURN_S = 0.42;
+/** How far the gear turns across the line of travel in a full stop. */
+export const SLIDE_ANGLE = 1.35;
+const DOWN_S = 1.5;
+
+interface GearSpec {
+  /** Turn rate at low speed, rad/s. */
+  turn: number;
+  /** How fast the rider gets from edge to edge, per second. */
+  edgeRate: number;
+  /** Sideways hold on packed snow, m/s². The turn radius at speed follows from it. */
+  hold: number;
+  spin: number;
+  /** How far off straight a landing can be. */
+  landing: number;
+  /** Turning while riding backwards. */
+  switchTurn: number;
+  pushAccel: number;
+  pushUpTo: number;
+  pushPeriod: number;
+}
+
+const GEAR: Record<Gear, GearSpec> = {
+  board: {
+    turn: 2.3, edgeRate: 5, hold: 16, spin: 5.6, landing: 0.95, switchTurn: 0.85,
+    pushAccel: 2.6, pushUpTo: 3.6, pushPeriod: 1.1,
+  },
+  skis: {
+    turn: 2.75, edgeRate: 9, hold: 20, spin: 4.7, landing: 0.8, switchTurn: 0.5,
+    pushAccel: 3.6, pushUpTo: 5.4, pushPeriod: 0.95,
+  },
+};
+
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+const toward = (v: number, to: number, by: number) => (v < to ? Math.min(to, v + by) : Math.max(to, v - by));
+
+export class Riding {
+  gear: Gear = 'board';
+  pos: Vec2 = { x: 0, z: 0 };
+  /** Height of the base, metres above sea level. */
+  y = 0;
+  vx = 0;
+  vz = 0;
+  vy = 0;
+  /** The way the rider is going; the camera follows it. */
+  heading = 0;
+  grounded = true;
+  /** Edge in use: -1 left, 0 flat, 1 right. */
+  edge = 0;
+  /** Gear turned across the travel, -1 to 1 of SLIDE_ANGLE; positive turns the nose left. */
+  slide = 0;
+  /** Skis in a wedge, 0 to 1. */
+  plough = 0;
+  /** Riding tail first. */
+  backwards = false;
+  /** Turn made since leaving the snow; positive is to the left. */
+  spin = 0;
+  /** Progress of a half turn on the snow, 0 to 1. */
+  pivot = 0;
+  /** Progress of one push along the flat, 0 to 1; 0 when not pushing. */
+  push = 0;
+  grabbing = false;
+  /** Seconds left lying in the snow after a fall. */
+  down = 0;
+  rail: Rail | null = null;
+  /** How far above the snow the rider's legs have let them drift while still riding. */
+  gap = 0;
+
+  private readonly ground: RideGround;
+  private readonly tuning: RideTuning;
+  private spinRate = 0;
+  private grabTime = 0;
+  private airTime = 0;
+  private railMetres = 0;
+  private pivotWay = 1;
+  private slideWay = 0;
+  private grabWasHeld = false;
+  private bumpWait = 0;
+  private catching = 0;
+  private events: RideEvent[] = [];
+
+  constructor(ground: RideGround, tuning: RideTuning) {
+    this.ground = ground;
+    this.tuning = tuning;
+  }
+
+  get speed(): number {
+    return Math.hypot(this.vx, this.vz);
+  }
+
+  /** Sets the speed, keeping the way the rider is going. */
+  set speed(v: number) {
+    const now = this.speed;
+    if (now > 0.05) {
+      this.vx *= v / now;
+      this.vz *= v / now;
+    } else {
+      this.vx = Math.sin(this.heading) * v;
+      this.vz = Math.cos(this.heading) * v;
+    }
+  }
+
+  /** How far the rider is turned from the way they are going, in the air or part-way into switch. */
+  get turned(): number {
+    return this.spin + (this.pivot > 0 ? this.pivot * Math.PI * this.pivotWay : 0);
+  }
+
+  /** Which edge a snowboarder is on. Riding regular, the right edge is the toe edge. */
+  get onHeel(): boolean {
+    return this.edge !== 0 && this.edge > 0 === this.backwards;
+  }
+
+  /** Puts the rider on the snow, still. */
+  place(x: number, z: number, heading: number): void {
+    this.pos = { x, z };
+    this.heading = heading;
+    this.y = this.ground.heightAt(x, z);
+    this.vx = this.vz = this.vy = 0;
+    this.grounded = true;
+    this.edge = this.slide = this.plough = this.spin = this.pivot = this.push = this.gap = this.down = 0;
+    this.spinRate = this.grabTime = this.airTime = this.railMetres = this.bumpWait = this.catching = 0;
+    this.backwards = this.grabbing = this.grabWasHeld = false;
+    this.slideWay = 0;
+    this.rail = null;
+    this.events = [];
+  }
+
+  /** Leaves the snow, or a rail, with a pop of `up` metres a second. */
+  jump(up: number): void {
+    if ((!this.grounded && !this.rail) || this.down > 0) return;
+    const offRail = this.rail !== null;
+    if (offRail) this.endRail();
+    const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
+    const climb = slopeX * this.vx + slopeZ * this.vz;
+    this.vy = up + (climb > 0 ? climb : climb * 0.4);
+    if (!offRail) this.leaveSnow();
+    this.y += 0.05;
+  }
+
+  step(dt: number, input: RideInput, extras: RideExtras): RideEvent[] {
+    this.events = [];
+    const steps = Math.max(1, Math.ceil(dt / STEP));
+    for (let i = 0; i < steps; i++) this.advance(dt / steps, input, extras);
+    this.grabWasHeld = input.grab;
+    return this.events;
+  }
+
+  private advance(dt: number, input: RideInput, extras: RideExtras): void {
+    this.bumpWait = Math.max(0, this.bumpWait - dt);
+    if (this.rail) this.ridingRail(dt, input);
+    else if (!this.grounded) this.inAir(dt, input, extras);
+    else if (this.down > 0) this.lyingInSnow(dt);
+    else this.onSnow(dt, input, extras);
+  }
+
+  // ---- on the snow ----
+
+  private onSnow(dt: number, input: RideInput, extras: RideExtras): void {
+    const spec = GEAR[this.gear];
+    const board = this.gear === 'board';
+    const { groomed, firm: hard } = this.ground.surfaceAt(this.pos.x, this.pos.z);
+    const firm = hard * groomed;
+    let v = this.speed;
+
+    // Half turn into or out of switch.
+    if (input.grab && !this.grabWasHeld && this.pivot === 0 && v < 14) {
+      this.pivot = 1e-3;
+      this.pivotWay = input.steer > 0 ? -1 : 1;
+      this.grabWasHeld = true;
+      this.events.push({ type: 'pivot' });
+    }
+    if (this.pivot > 0) {
+      this.pivot += dt / HALF_TURN_S;
+      if (this.pivot >= 1) {
+        this.pivot = 0;
+        this.backwards = !this.backwards;
+      }
+    }
+
+    // Braking. A board goes across the hill on its heels, or its toes when steered
+    // that way. Skis wedge, and go across only when steered at speed.
+    const across = input.brake && v > 0.4 && (board || (Math.abs(input.steer) > 0.35 && v > 4.5));
+    if (across && this.slideWay === 0) {
+      const heel = this.backwards ? -1 : 1;
+      this.slideWay = Math.abs(input.steer) > 0.35 ? -Math.sign(input.steer) : heel;
+    } else if (!input.brake) this.slideWay = 0;
+    const slideTo = input.brake && this.slideWay !== 0 ? this.slideWay : 0;
+    this.slide += (slideTo - this.slide) * ease(slideTo ? 7 : 9, dt);
+    if (Math.abs(this.slide) < 1e-3) this.slide = 0;
+    this.plough = toward(this.plough, !board && input.brake && this.slideWay === 0 ? 1 : 0, dt * 4);
+
+    // Edges take time to change, a board's more than a ski's.
+    this.edge = toward(this.edge, input.brake && this.slideWay ? -this.slideWay : input.steer, spec.edgeRate * dt);
+
+    // The line this rider can hold: tight when slow, opening with speed.
+    const softness = input.tuck ? 0.75 : 1;
+    const rate = Math.min(spec.turn * clamp(v / 6, 0.4, 1.1), (spec.hold * 1.06) / Math.max(v, 1)) * softness;
+    let { fx, fz, along, aside } = this.split();
+    // Once the gear is well across the travel, more steering does nothing.
+    const slip = v > 2 ? Math.atan2(aside, Math.abs(along)) : 0;
+    const overturned = this.edge * slip < 0 ? clamp(1 - (Math.abs(slip) - 0.35) / 0.3, 0, 1) : 1;
+    const braking = this.slide !== 0 ? 0.3 : 1;
+    const turned = (input.brake && this.slideWay ? input.steer : this.edge) * rate * overturned * braking;
+    this.heading -= turned * (this.backwards ? spec.switchTurn : 1) * this.tuning.turnScale * dt;
+
+    // Gravity down the slope.
+    const slope = this.ground.slopeAt(this.pos.x, this.pos.z);
+    const steep = slope.slopeX ** 2 + slope.slopeZ ** 2;
+    const pull = (G * this.tuning.gravityScale * 1.06) / (1 + steep);
+    this.vx -= pull * slope.slopeX * dt;
+    this.vz -= pull * slope.slopeZ * dt;
+
+    ({ fx, fz, along, aside } = this.split());
+
+    // A board pushed sideways over the edge it is moving towards stops dead.
+    if (board && this.slide === 0 && this.edge * aside > 0 && Math.abs(this.edge) > 0.5 && Math.abs(aside) > 3.4) {
+      this.catching += dt;
+      if (this.catching > 0.06) {
+        this.fall('edge');
+        return;
+      }
+    } else this.catching = 0;
+
+    // Edges resist sideways movement.
+    const heel = board && this.onHeel ? 0.88 : 1;
+    const carve = spec.hold * (0.55 + 0.45 * Math.abs(this.edge)) * heel * (1 - 0.42 * firm) * (0.72 + 0.28 * groomed);
+    const scrape = G * 0.66 * (1 - 0.35 * firm) * (1 + 0.15 * (1 - groomed));
+    aside = toward(aside, 0, (carve + (scrape - carve) * Math.abs(this.slide)) * dt);
+
+    // The base resists far less.
+    const drag = (input.tuck ? 0.0034 : 0.0072) * this.tuning.dragScale + (1 - groomed) * 0.013;
+    const glide = G * (0.012 + 0.018 * (1 - firm) + (1 - groomed) * 0.055);
+    const wedge = G * 0.34 * this.plough * (1 - 0.3 * firm) * clamp(1.25 - v / 22, 0.45, 1);
+    // Held across the hill, a board or skis must not creep along it.
+    const held = G * 0.3 * Math.abs(this.slide);
+    along = toward(along, 0, (glide + wedge + held + Math.abs(this.edge) * 0.35 + drag * along * along) * dt);
+    if (input.boost) along += Math.sign(along || 1) * 3.2 * this.tuning.boostStrength * dt;
+    if (extras.suit) along += Math.sign(along || 1) * 0.7 * dt;
+
+    // Along the flat: pole pushes on skis, one foot out on a board.
+    if (input.tuck && !input.brake && v < spec.pushUpTo && along > -0.2) {
+      const before = this.push;
+      this.push += dt / spec.pushPeriod;
+      if (this.push >= 1) this.push -= 1;
+      if (before === 0 || this.push < before) this.events.push({ type: 'push' });
+      this.push = Math.max(this.push, 1e-3);
+      if (this.push < 0.5) along += 2 * spec.pushAccel * dt;
+    } else this.push = 0;
+
+    const rx = -fz;
+    const rz = fx;
+    this.vx = fx * along + rx * aside;
+    this.vz = fz * along + rz * aside;
+    v = this.speed;
+    if (v > MAX_SPEED) this.speed = MAX_SPEED;
+
+    // Slid back past a standstill: now riding the other way round.
+    if (this.slide === 0 && along < -1.2) {
+      this.heading += Math.PI;
+      this.backwards = !this.backwards;
+      this.edge = -this.edge;
+    }
+
+    this.move(dt, 1);
+    this.followSnow(dt, input.tuck);
+    if (this.grounded) this.hitTree();
+  }
+
+  /** Splits the speed into along and across the gear (positive to its right). */
+  private split(): { fx: number; fz: number; along: number; aside: number } {
+    const axis = this.heading + this.slide * SLIDE_ANGLE;
+    const fx = Math.sin(axis);
+    const fz = Math.cos(axis);
+    return { fx, fz, along: this.vx * fx + this.vz * fz, aside: -this.vx * fz + this.vz * fx };
+  }
+
+  private move(dt: number, scale: number): void {
+    const x = this.pos.x + this.vx * scale * dt;
+    const z = this.pos.z + this.vz * scale * dt;
+    const held = this.ground.clamp({ x, z });
+    if (held.x !== x || held.z !== z) {
+      this.vx *= 1 - 4 * dt;
+      this.vz *= 1 - 4 * dt;
+    }
+    this.pos = { x: held.x, z: held.z };
+  }
+
+  /** Stays on the snow until it drops away faster than the rider falls. */
+  private followSnow(dt: number, absorbing: boolean): void {
+    const snow = this.ground.heightAt(this.pos.x, this.pos.z);
+    this.vy -= G * this.tuning.gravityScale * dt;
+    const free = this.y + this.vy * dt;
+    if (free <= snow) {
+      const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
+      this.y = snow;
+      this.vy = slopeX * this.vx + slopeZ * this.vz;
+      this.gap = 0;
+      return;
+    }
+    this.y = free;
+    this.gap = free - snow;
+    // Knees take up a small dip; a tucked rider's take up more.
+    if (this.gap > (absorbing ? 0.34 : 0.16)) this.leaveSnow();
+  }
+
+  private leaveSnow(): void {
+    this.grounded = false;
+    this.gap = 0;
+    this.spin = this.slide * SLIDE_ANGLE + this.turned;
+    this.slide = this.pivot = this.push = this.plough = 0;
+    this.slideWay = 0;
+    this.spinRate = this.airTime = this.grabTime = 0;
+    this.events.push({ type: 'takeoff' });
+  }
+
+  private hitTree(): void {
+    const tree = this.ground.treeAt(this.pos.x, this.pos.z);
+    if (!tree) return;
+    const dx = this.pos.x - tree.x;
+    const dz = this.pos.z - tree.z;
+    const d = Math.max(1e-3, Math.hypot(dx, dz));
+    this.pos = { x: tree.x + (dx / d) * (tree.reach + 0.05), z: tree.z + (dz / d) * (tree.reach + 0.05) };
+    this.y = this.ground.heightAt(this.pos.x, this.pos.z);
+    const into = -(this.vx * dx + this.vz * dz) / d;
+    if (into <= 0.5 || this.bumpWait > 0) return;
+    this.bumpWait = 0.7;
+    this.vx = this.vx * 0.35 + (dx / d) * 1.2;
+    this.vz = this.vz * 0.35 + (dz / d) * 1.2;
+    if (into > 6 && this.tuning.falls) this.fall('tree');
+    else this.events.push({ type: 'bump', cause: 'tree' });
+  }
+
+  // ---- in the air ----
+
+  private inAir(dt: number, input: RideInput, extras: RideExtras): void {
+    const spec = GEAR[this.gear];
+    this.airTime += dt;
+    const flying = extras.wing || extras.suit;
+    const v = this.speed;
+    if (flying) {
+      // A wing or suit steers the flight itself.
+      const bend = -input.steer * 1.3 * clamp(v / 8, 0.3, 1) * this.tuning.turnScale * dt;
+      const c = Math.cos(bend);
+      const s = Math.sin(bend);
+      [this.vx, this.vz] = [this.vx * c + this.vz * s, this.vz * c - this.vx * s];
+      this.heading += bend;
+      this.edge = toward(this.edge, input.steer, spec.edgeRate * dt);
+      this.spinRate *= 1 - ease(8, dt);
+    } else {
+      this.edge = toward(this.edge, 0, spec.edgeRate * dt);
+      this.spinRate += (-input.steer * spec.spin - this.spinRate) * ease(input.steer ? 7 : 9, dt);
+    }
+    this.spin += this.spinRate * dt;
+    if (Math.abs(input.steer) < 0.2) {
+      // Hands off: the rider finishes, or takes back, what is left of the turn.
+      this.spin = toward(this.spin, Math.round(this.spin / Math.PI) * Math.PI, 3.6 * dt);
+    }
+    this.grabbing = input.grab;
+    if (input.grab) this.grabTime += dt;
+
+    const drag = extras.suit ? 0.0012 : 0.003;
+    this.speed = clamp(v - drag * v * v * dt + (extras.wing ? 1.8 * dt : 0), 0, MAX_SPEED);
+    this.move(dt, extras.suit ? 1.25 : 1);
+    const fall = extras.wing ? 0.3 : extras.suit ? 0.82 : 1;
+    this.vy -= G * this.tuning.gravityScale * fall * dt;
+    if (extras.wing) this.vy = Math.max(this.vy, -6);
+    this.y += this.vy * dt;
+
+    if (!flying && this.catchRail()) return;
+    const snow = this.ground.heightAt(this.pos.x, this.pos.z);
+    if (this.y <= snow) this.land(snow, extras);
+  }
+
+  private land(snow: number, extras: RideExtras): void {
+    const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
+    const alongSlope = slopeX * this.vx + slopeZ * this.vz;
+    const impact = (alongSlope - this.vy) / Math.hypot(1, slopeX, slopeZ);
+    const halves = Math.round(this.spin / Math.PI);
+    const off = this.spin - halves * Math.PI;
+    const grabbed = this.grabTime > 0.25;
+    this.y = snow;
+    this.vy = alongSlope;
+    this.grounded = true;
+    this.grabbing = false;
+    this.spin = this.spinRate = this.grabTime = 0;
+    if (halves % 2) this.backwards = !this.backwards;
+    if (this.tuning.falls && this.speed > 2.5 && Math.abs(off) > GEAR[this.gear].landing) {
+      this.fall('landing');
+      return;
+    }
+    if (this.tuning.falls && impact > 12.5) {
+      this.fall('impact');
+      return;
+    }
+    // What was left of the turn is scrubbed off as a skid.
+    this.slide = clamp(off / SLIDE_ANGLE, -1, 1);
+    this.speed *= extras.suit ? 1.03 : 0.98;
+    this.events.push({
+      type: 'land',
+      spinDeg: Math.abs(halves) * 180,
+      grabbed,
+      switched: halves % 2 !== 0,
+      airTime: this.airTime,
+    });
+  }
+
+  // ---- rails ----
+
+  private catchRail(): boolean {
+    if (this.vy > 1.5) return false;
+    for (const rail of this.ground.rails) {
+      const dx = rail.b.x - rail.a.x;
+      const dz = rail.b.z - rail.a.z;
+      const len = Math.hypot(dx, dz);
+      const t = ((this.pos.x - rail.a.x) * dx + (this.pos.z - rail.a.z) * dz) / (len * len);
+      if (t < -0.03 || t > 0.97) continue;
+      const off = Math.hypot(this.pos.x - rail.a.x - dx * t, this.pos.z - rail.a.z - dz * t);
+      const top = rail.a.y + (rail.b.y - rail.a.y) * t;
+      if (off > 0.5 || this.y > top + 0.12 || this.y < top - 0.3) continue;
+      const v = this.speed;
+      const along = (this.vx * dx + this.vz * dz) / len;
+      if (v < 1.5 || Math.abs(along) < v * 0.6) continue;
+      const way = Math.sign(along);
+      this.rail = rail;
+      this.railMetres = 0;
+      this.heading = Math.atan2(dx * way, dz * way);
+      this.vx = (dx / len) * along;
+      this.vz = (dz / len) * along;
+      this.pos = { x: rail.a.x + dx * t, z: rail.a.z + dz * t };
+      this.y = top;
+      this.vy = ((rail.b.y - rail.a.y) / len) * along;
+      this.spinRate = 0;
+      this.grabbing = false;
+      this.events.push({ type: 'rail' });
+      return true;
+    }
+    return false;
+  }
+
+  private ridingRail(dt: number, input: RideInput): void {
+    const { a, b } = this.rail!;
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    const tilt = (b.y - a.y) / len;
+    let along = (this.vx * dx + this.vz * dz) / len;
+    along -= G * tilt * dt;
+    along = toward(along, 0, G * 0.05 * dt);
+    this.vx = (dx / len) * along;
+    this.vz = (dz / len) * along;
+    this.vy = tilt * along;
+    this.pos = { x: this.pos.x + this.vx * dt, z: this.pos.z + this.vz * dt };
+    this.railMetres += Math.abs(along) * dt;
+    // Steering turns the gear across the rail; letting go brings it back in line.
+    const square = Math.round(this.spin / Math.PI) * Math.PI;
+    this.spin = toward(this.spin, square - input.steer * (Math.PI / 2) * 0.98, 7 * dt);
+    this.edge = 0;
+    const t = ((this.pos.x - a.x) * dx + (this.pos.z - a.z) * dz) / (len * len);
+    this.y = a.y + (b.y - a.y) * t;
+    if (t < 0 || t > 1 || Math.abs(along) < 0.3) this.endRail();
+  }
+
+  private endRail(): void {
+    this.rail = null;
+    this.grounded = false;
+    this.airTime = this.grabTime = 0;
+    this.events.push({ type: 'rail-end', metres: this.railMetres });
+  }
+
+  // ---- falls ----
+
+  fall(cause: FallCause): void {
+    if (this.down > 0) return;
+    if (!this.tuning.falls) {
+      this.speed *= 0.5;
+      this.catching = 0;
+      this.events.push({ type: 'bump', cause });
+      return;
+    }
+    this.down = DOWN_S;
+    this.edge = this.slide = this.plough = this.push = this.pivot = this.catching = 0;
+    this.slideWay = 0;
+    this.speed *= 0.7;
+    this.events.push({ type: 'fall', cause });
+  }
+
+  private lyingInSnow(dt: number): void {
+    const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
+    this.vx -= G * slopeX * dt;
+    this.vz -= G * slopeZ * dt;
+    const v = this.speed;
+    this.speed = toward(v, 0, G * 0.62 * dt);
+    this.move(dt, 1);
+    this.y = this.ground.heightAt(this.pos.x, this.pos.z);
+    this.vy = 0;
+    this.down = Math.max(0, this.down - dt);
+    // Still sliding fast: stay down a little longer.
+    if (this.down === 0 && this.speed > 4) this.down = 0.1;
+    if (this.down === 0) {
+      this.speed = Math.min(this.speed, 1);
+      this.events.push({ type: 'up' });
+    }
+  }
+}
