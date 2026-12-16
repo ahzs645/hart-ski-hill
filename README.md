@@ -94,6 +94,7 @@ src/
     terrain.test.ts
   map/
     winterBasemap.ts       the winter map: shaded ground, contours, trees, roads, houses
+    standingTree.ts        one tree as the map draws it
     mapRenderer.ts         2D renderer: winter map or ski map image, runs, lifts,
                            boundary, labels, route, pins, player, scale bar, hit testing
     mapView.ts             interactive pan/zoom/click/hover canvas controller
@@ -129,7 +130,7 @@ public/hills/hart-highlands/
 
 [PGMaps](https://github.com/ahzs645/PGMaps) has this repository as a submodule and compiles its source, so `/dev/ski-hills` there shows the same trail map and ride with PGMaps' own lists, buttons and legend.
 
-- `src/index.ts`: `loadHill(url)`, `SkiRouter`, `SkiMapView`, `hillPlaces` and the colours the map is drawn in. Import `src/map.css` with it.
+- `src/index.ts`: `loadHill(url)`, `SkiRouter`, `SkiMapView`, `hillPlaces`, `standingTrees` and the colours the map is drawn in. Import `src/map.css` with it.
 - `src/game/rideView.ts` and `src/ride.css`: the ride. Apart, because it brings three.js.
 - The ride's buttons and panels take their look from `--ride-*` names set on any element around it: `--ride-surface`, `-text`, `-soft`, `-edge`, `-well`, `-accent`, `-shadow`, `-round`, `-corner`, `-font`, and `--ride-panel-*` for the pause panel. `src/ride.css` lists them with this app's own values.
 

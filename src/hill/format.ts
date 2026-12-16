@@ -10,27 +10,28 @@ export interface DifficultyStyle {
   symbol: string;
 }
 
+/** The colours of Canadian trail signs, the same as on PGMaps' ski hill map: both diamonds are black. */
 const DIFFICULTIES: Record<string, DifficultyStyle> = {
   easy: {
     key: 'easy',
     label: 'Easy',
-    color: '#16a34a',
-    softColor: '#86efac',
+    color: '#2f9e1b',
+    softColor: '#a3d99a',
     speedMps: 7.2,
     symbol: '●',
   },
   intermediate: {
     key: 'intermediate',
     label: 'Intermediate',
-    color: '#2563eb',
-    softColor: '#93c5fd',
+    color: '#1272b6',
+    softColor: '#8fc1e3',
     speedMps: 5.8,
     symbol: '■',
   },
   advanced: {
     key: 'advanced',
     label: 'Advanced',
-    color: '#111827',
+    color: '#111111',
     softColor: '#9ca3af',
     speedMps: 4.9,
     symbol: '◆',
@@ -38,8 +39,8 @@ const DIFFICULTIES: Record<string, DifficultyStyle> = {
   expert: {
     key: 'expert',
     label: 'Expert',
-    color: '#ea580c',
-    softColor: '#fdba74',
+    color: '#111111',
+    softColor: '#9ca3af',
     speedMps: 4.2,
     symbol: '◆◆',
   },

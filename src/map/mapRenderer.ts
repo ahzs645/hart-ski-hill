@@ -63,7 +63,7 @@ export const DEFAULT_LAYER_STATE: MapLayerState = {
   standingTrees: true,
 };
 
-export const LIFT_COLOR = '#c81e33';
+export const LIFT_COLOR = '#d81e28';
 export const ROUTE_COLOR = '#7c3aed';
 /** How strongly a line a filter leaves out is still drawn. */
 const FADED = 0.22;

@@ -11,3 +11,4 @@ export { SkiRouter, type RouteStep, type SkiRoute } from './hill/router';
 export type { HillFeature, LiftInfo, RunInfo, Vec2 } from './hill/types';
 export { LIFT_COLOR, pointAlong, ROUTE_COLOR } from './map/mapRenderer';
 export { SkiMapView } from './map/mapView';
+export { standingTrees } from './map/standingTree';

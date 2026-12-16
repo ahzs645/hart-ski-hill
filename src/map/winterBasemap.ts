@@ -8,6 +8,7 @@
 import type { Hill } from '../hill/loadHill';
 import type { Vec2 } from '../hill/types';
 import type { HillTree } from '../terrain/surroundings';
+import { standingTree, TREE_COLOURS } from './standingTree';
 
 export interface BasemapTransform {
   scale: number;
@@ -86,42 +87,6 @@ interface Ground {
   height: number;
 }
 
-/** A conifer seen from the south and a little above: three skirts with snow on the lit side. */
-function standingTree(dark: string, light: string, snow: string): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = 48;
-  canvas.height = 72;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#5b4a3f';
-  ctx.fillRect(21.5, 60, 5, 11);
-  for (const [top, bottom, half] of [[30, 64, 21], [15, 46, 16], [2, 29, 11]]) {
-    ctx.fillStyle = dark;
-    ctx.beginPath();
-    ctx.moveTo(24, top);
-    ctx.lineTo(24 + half, bottom);
-    ctx.quadraticCurveTo(24, bottom + 5, 24 - half, bottom);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = light;
-    ctx.beginPath();
-    ctx.moveTo(24, top);
-    ctx.lineTo(24 - half, bottom);
-    ctx.quadraticCurveTo(24 - half * 0.4, bottom + 3.4, 23, bottom + 2.4);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = snow;
-    ctx.beginPath();
-    ctx.moveTo(24, top);
-    ctx.lineTo(24 - half * 0.72, top + (bottom - top) * 0.72);
-    ctx.lineTo(24 - half * 0.3, top + (bottom - top) * 0.6);
-    ctx.lineTo(24 - half * 0.08, top + (bottom - top) * 0.78);
-    ctx.lineTo(24 + half * 0.3, top + (bottom - top) * 0.42);
-    ctx.closePath();
-    ctx.fill();
-  }
-  return canvas;
-}
-
 /** A crown from straight above, with the shadow it throws away from the light. */
 function crown(dark: string, light: string): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -186,11 +151,7 @@ class WinterBasemap {
     }
 
     this.trees = [...hill.trees].sort((a, b) => a.z - b.z);
-    this.standing = [
-      standingTree('#3f6157', '#56796d', '#eef4f8'),
-      standingTree('#38584f', '#4d7064', '#e6eef4'),
-      standingTree('#4b6b5c', '#648573', '#f2f6f9'),
-    ];
+    this.standing = TREE_COLOURS.map((colours) => standingTree(...colours));
     this.crowns = [crown('#557a6d', '#7c9d90'), crown('#4b6f63', '#739488'), crown('#5f8374', '#88a799')];
   }
 
