@@ -46,6 +46,8 @@ export interface SnowState {
   load: number;
   /** 0 on a groomed run, 1 in powder. */
   powder: number;
+  /** Firmness of the packed snow under the edges, 0 to 1. */
+  firm: number;
   /** 0 to 1. */
   tuck: number;
   /** The edge in the snow, radians over: right positive. */
@@ -58,7 +60,7 @@ export interface SnowState {
 
 /** Still and off the snow. Only the mountain is heard. */
 export const STILL: SnowState = {
-  speed: 0, contact: false, lateral: 0, skid: 0, load: 1, powder: 0, tuck: 0, edge: 0, forest: 0, wind: 1,
+  speed: 0, contact: false, lateral: 0, skid: 0, load: 1, powder: 0, firm: 0.4, tuck: 0, edge: 0, forest: 0, wind: 1,
 };
 
 type Param = { param: AudioParam; value: number };
@@ -351,8 +353,8 @@ export class SnowSound {
   private loadSlow = 1;
   private scrapeSlow = 0;
   private scrapeFall = 0;
+  private spraySide = 0;
   private contact = 0;
-  private lateralWas = 0;
   private loadWas = 1;
   private chirpedAt = -1;
   private turn = 0;
@@ -453,6 +455,7 @@ export class SnowSound {
     chain(loop(m.slow, 520 / sr, 900 / sr), chatter);
     chatter.connect(rough.gain);
     hold('edge', edge.gain);
+    hold('edgeRate', sand2.playbackRate);
     hold('edgeHz', band.frequency);
     hold('edgePeak', peak.frequency);
     hold('edgeLow', edgeLow.frequency);
@@ -552,7 +555,7 @@ export class SnowSound {
     this.set('beat0', beating, 0.2);
     this.set('beat1', beating, 0.2);
     this.set('beatRate', (70 + 4.6 * airSpeed) / RATE, 0.1);
-    this.set('windPan', clamp(-s.edge * 0.22, -0.3, 0.3), 0.15);
+    this.set('windPan', clamp(-s.edge * 0.22, -0.3, 0.3) * sat(v / 12), 0.15);
     this.set('mountain', 0.115 * open * lerp(1, 0.5, rush), 0.4);
     this.set('whistleHz', 650 + 800 * rush, 0.2);
     this.set('whistle', 0.22 * smooth(18, 34, airSpeed) * (1 - 0.5 * s.forest), 0.3);
@@ -561,30 +564,40 @@ export class SnowSound {
     this.loadSlow = damp(this.loadSlow, s.contact ? s.load : 0, 9, dt);
     const tilt = Math.tan(Math.min(Math.abs(s.edge), 1.1));
     const skid = sat(s.skid / 0.45);
-    const firm = 1 - s.powder;
-    const scrape =
-      smooth(1.5, 13, v) * (0.62 * tilt ** 1.3 + 1.25 * s.skid * (0.4 + 0.6 * sat(tilt))) *
-      lerp(0.35, 1.25, sat(this.loadSlow / 1.8)) * (0.6 + 0.6 * s.powder);
+    const hard = s.firm * (1 - s.powder);
+    // The skis cut even in a clean carve. Washing sideways adds a lower, rougher scrape.
+    // Apply speed once, here, so a slow turn still speaks above the running bases.
+    const cut = 0.62 * tilt ** 1.3;
+    const slide = 1.25 * s.skid * (0.4 + 0.6 * sat(tilt));
+    const pressure = lerp(0.35, 1.25, sat(this.loadSlow / 1.8));
+    const scrape = s.contact ? smooth(0.8, 12, v) * (cut + slide) * pressure * (0.6 + 0.6 * s.powder) : 0;
     this.set('glide', on * (0.02 + 0.3 * fast ** 1.15) * smooth(0.3, 2.5, v) * lerp(1, 0.6, s.powder) * lerp(0.55, 1.1, sat(this.loadSlow / 1.3)), 0.05);
     this.set('glideHigh', lerp(900, 1700, fast) * lerp(1, 0.5, s.powder), 0.1);
     this.set('glideLow', lerp(13000, 3600, s.powder * 0.9), 0.2);
     this.set('glideRate', 0.8 + 0.5 * fast, 0.2);
-    const hz = lerp(1650, 1050, skid) * (0.82 + 0.4 * fast) * lerp(1, 0.6, s.powder);
-    this.set('edge', on * 1.15 * sat(scrape * 0.85) ** 0.8 * lerp(1, 0.55, s.powder), 0.04);
+    const hz = lerp(1480, 920, skid) * (0.82 + 0.4 * fast + 0.22 * hard) * lerp(1, 0.6, s.powder);
+    this.set('edge', on * 2.25 * sat(scrape * 0.85) ** 0.8 * lerp(1, 0.62, s.powder), 0.055);
+    this.set('edgeRate', 0.78 + 0.66 * fast + 0.22 * skid, 0.08);
     this.set('edgeHz', hz, 0.06);
     this.set('edgePeak', hz * 0.96, 0.06);
-    this.set('edgeLow', lerp(9000, 2700, s.powder), 0.2);
-    this.set('edgeBody', 0.08 + 0.2 * skid * firm, 0.1);
-    this.set('edgeAir', lerp(0.32, 0.09, s.powder), 0.2);
-    this.set('chatter', 0.07 + 0.2 * skid * firm, 0.1);
-    // Snow goes to the outside of the turn, and is heard there.
-    const side = -(Math.sign(s.lateral) || 1) * sat(tilt / 0.35) * sat(scrape * 3);
+    this.set('edgeLow', lerp(9600 + 3400 * hard, 3000, s.powder), 0.12);
+    this.set('edgeBody', 0.12 + 0.22 * skid, 0.08);
+    this.set('edgeAir', lerp(0.34 + 0.2 * hard, 0.09, s.powder), 0.12);
+    this.set('chatter', 0.06 + skid * (0.08 + 0.2 * hard), 0.08);
+    // A new edge bites before the rider finishes changing direction. Leave the last
+    // spray on its own side while it settles, then build a fresh swish on the other.
+    const side = -clamp(s.edge / 0.35, -1, 1) * sat(scrape * 5);
+    this.scrapeFall = damp(this.scrapeFall, 0, s.contact ? 2.6 : 6, dt);
+    if (scrape >= this.scrapeFall) {
+      if (side * this.spraySide < 0) this.scrapeSlow = 0;
+      this.spraySide = side;
+      this.scrapeFall = scrape;
+    }
+    this.scrapeSlow = damp(this.scrapeSlow, scrape, 4, dt);
     this.set('edgePan', side * 0.5, 0.08);
     this.set('loosePan', side * 0.68, 0.08);
-    this.set('backPan', side * 0.6, 0.2);
+    this.set('backPan', this.spraySide * 0.6, 0.09);
     this.set('creakPan', side * 0.3, 0.1);
-    this.scrapeSlow = damp(this.scrapeSlow, scrape, 3, dt);
-    this.scrapeFall = Math.max(scrape, damp(this.scrapeFall, 0, 1.5, dt));
     this.set('loose', on * (0.34 * sat((scrape - this.scrapeSlow) * 2.2) ** 0.9 + 0.1 * sat(scrape * 0.8) ** 1.2 * lerp(0.6, 1.3, s.powder)), 0.025);
     this.set('loosePeak', lerp(7000, 3800, s.powder), 0.2);
     this.set('back', (0.3 * sat((this.scrapeFall - scrape) * 1.6) + 0.06 * sat(scrape) * on) * lerp(1, 0.5, s.powder), 0.05);
@@ -594,15 +607,12 @@ export class SnowSound {
     const g = Math.abs(s.lateral);
     const press = sat((s.load - 1) * 0.9) * 0.6 + sat(tilt / 1.2) * 0.55 + sat((s.load - this.loadSlow) * 1.2) * 0.5;
     const slow = smooth(0.4, 3, v);
-    this.set('creak', 0.65 * on * sat(press) * slow * lerp(1, 0.25, smooth(8, 24, v)) * firm, 0.03);
+    this.set('creak', 0.18 * on * sat(press) * slow * lerp(1, 0.25, smooth(6, 20, v)) * hard, 0.04);
     this.set('creakRate', 0.85 + 0.55 * fast + 0.15 * sat(g), 0.1);
     this.set('creakPeak', lerp(1700, 900, sat(press)), 0.08);
-    if (on > 0.6 && v > 1 && v < 24 && s.powder < 0.7 && dt > 0) {
-      const rise = (g - this.lateralWas) / dt;
-      if ((rise > 2.2 && g > 0.35) || (s.load - this.loadWas) / dt > 16)
-        this.chirp((0.09 + 0.17 * sat(press)) * firm * lerp(1, 0.5, smooth(8, 24, v)), side * 0.35, 0.95 + 0.4 * fast);
-    }
-    this.lateralWas = g;
+    // Only a sudden compression on hard snow breaks the crust.
+    if (s.contact && on > 0.6 && v > 1 && v < 24 && hard > 0.5 && dt > 0 && (s.load - this.loadWas) / dt > 16)
+      this.chirp(0.1 * sat(press) * hard, side * 0.35, 0.95 + 0.4 * fast);
     this.loadWas = s.load;
   }
 

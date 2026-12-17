@@ -33,7 +33,7 @@ import {
   type RideViewpoint,
   type RideWorld,
 } from './rideRenderer';
-import { jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning } from './riding';
+import { jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning, type Surface } from './riding';
 import { breezeAt } from './breeze';
 import { SnowThrown, type Throwing } from './snowThrown';
 import { clearTrees, standingTrees } from './world/forest';
@@ -308,8 +308,7 @@ export class RideView {
   private maxDrop = 0;
   private currentRun = '';
   private nearestRunName = '';
-  /** 1 on groomed snow, 0 in powder. */
-  private groomed = 1;
+  private surface: Surface = { groomed: 1, firm: 0.4 };
   private runCheckTimer = 0;
   private cameraMode: CameraMode = 'chase';
   /** What is drawn from: the camera, turned by where the player is looking. */
@@ -1709,8 +1708,6 @@ export class RideView {
 
   private moment(): Moment {
     const { ride } = this;
-    // The edge tells in the figure as the lean does: by how fast the rider is going.
-    const telling = clamp(ride.speed / 14, 0, 1);
     return {
       clock: this.clock,
       x: ride.pos.x,
@@ -1733,8 +1730,8 @@ export class RideView {
       wing: this.abilities.wing.active > 0 && !this.onLift,
       suit: this.abilities.suit.active > 0 && !this.onLift,
       windup: jumpCharge(this.jumpHeld ?? 0),
-      bite: ride.bite * telling,
-      deep: ride.deep * telling,
+      bite: ride.bite,
+      deep: ride.deep,
       weight: ride.load,
       onRail: ride.rail !== null,
       seat: this.liftSeat,
@@ -1786,7 +1783,7 @@ export class RideView {
     this.replayMoment = moment;
     this.show(moment);
     this.currentRun = 'Replay';
-    this.groomed = this.ground.surfaceAt(moment.x, moment.z).groomed;
+    this.surface = this.ground.surfaceAt(moment.x, moment.z);
     if (step > 0) {
       this.updateAir(step);
       this.updateSpray(step);
@@ -1999,7 +1996,7 @@ export class RideView {
 
     const extras = { wing: this.abilities.wing.active > 0, suit: this.abilities.suit.active > 0 };
     for (const event of ride.step(dt, { ...input, boost: this.boosting }, extras)) this.onRideEvent(event);
-    this.groomed = this.ground.surfaceAt(ride.pos.x, ride.pos.z).groomed;
+    this.surface = this.ground.surfaceAt(ride.pos.x, ride.pos.z);
     for (const finish of this.runClock.step(dt, ride.pos, ride.speed, ride.gear, this.fair)) {
       this.finishCard.show(finish);
     }
@@ -2075,10 +2072,14 @@ export class RideView {
       slopeZ = Math.cos(m.heading) * tilt;
     }
     const steep = Math.hypot(slopeX, 1, slopeZ);
+    // Only the pose scales the lean with speed. The replay needs the full edge for the scrape.
+    const telling = clamp(ride.speed / 14, 0, 1);
     this.stage.poseRider(
       {
         ...m,
         ...m.felt,
+        bite: m.bite * telling,
+        deep: m.deep * telling,
         normal: { x: -slopeX / steep, y: 1 / steep, z: -slopeZ / steep },
         speed: ride.speed,
         climb: m.vy,
@@ -2108,7 +2109,7 @@ export class RideView {
     const { lean } = this;
     const { plough, down } = this.ride;
     const across = down > 0 ? 0.8 : Math.abs(this.ride.slide);
-    const powder = this.groomed < 0.5;
+    const powder = this.surface.groomed < 0.5;
     const depth = (powder ? 78 : 34) + Math.abs(lean) * 46;
     const onBoard = this.ride.gear === 'board';
     const lines: [number, number][] =
@@ -2169,16 +2170,20 @@ export class RideView {
       // The air of a rider going by fast shakes a breath of snow off the near side.
       if (ride.speed > 12 && !tree.bare) this.thrown.bough(Math.sign(right) || 1, 0.35 * (1 - away / PASS_M), this.throwing(), Math.max(0.3, away - 1));
     }
+    const seat = this.replayMoment?.seat;
+    const contact = ride.grounded && !ride.rail && !this.replayMoment?.onRail && (!seat || seat.kind === 'tow');
+    const lateral = contact ? clamp(this.lateral, -2, 2) : 0;
     this.audio.setMotion({
       speed: ride.speed,
       airSpeed: Math.hypot(ride.vx - this.breeze.x, ride.vy, ride.vz - this.breeze.z),
-      contact: ride.grounded,
-      lateral: clamp(this.lateral, -2, 2),
-      skid: Math.max(Math.abs(ride.slide), ride.plough * 0.6, ride.down > 0 ? 0.8 : 0),
-      load: ride.grounded ? Math.hypot(ride.load, this.lateral) : 0,
-      powder: 1 - this.groomed,
+      contact,
+      lateral,
+      skid: contact ? Math.max(ride.sideSlip, ride.plough * 0.6, ride.down > 0 ? 0.8 : 0) : 0,
+      load: contact ? Math.hypot(ride.load, lateral) : 0,
+      powder: 1 - this.surface.groomed,
+      firm: this.surface.firm,
       tuck: tuck ? 1 : 0,
-      edge: ride.bite * (0.75 + 0.2 * ride.deep) * clamp(ride.speed / 12, 0, 1),
+      edge: ride.bite * (0.8 + 0.15 * ride.deep),
       forest: this.forest,
       wind: this.wind,
     });
@@ -2191,7 +2196,7 @@ export class RideView {
     return {
       x, y: ride.y, z,
       heading: ride.heading, vx: ride.vx, vz: ride.vz, speed: ride.speed, bite: ride.bite, deep: ride.deep,
-      across: ride.down > 0 ? 1 : Math.abs(ride.slide), plough: ride.plough, powder: 1 - this.groomed,
+      across: ride.down > 0 ? 1 : Math.abs(ride.slide), plough: ride.plough, powder: 1 - this.surface.groomed,
       halfM: ride.gear === 'skis' ? 0.85 : 0.75,
     };
   }

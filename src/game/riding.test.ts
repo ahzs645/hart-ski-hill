@@ -82,6 +82,30 @@ describe('riding', () => {
     expect(ride.pos.x).toBeLessThan(-1);
   });
 
+  it('measures sideways slip in a turn even with the brake off', () => {
+    const turn = (steer: number) => {
+      const ride = rider('skis', slope(0.2, { firm: 0.95 }), 14);
+      expect(ride.sideSlip).toBe(0);
+      go(ride, 0.5, { steer });
+      expect(ride.slide).toBe(0);
+      expect(ride.sideSlip).toBeGreaterThan(0.05);
+      return ride.sideSlip;
+    };
+    expect(turn(1)).toBeCloseTo(turn(-1));
+  });
+
+  it('measures motion across the skis in either direction, including a braking slide', () => {
+    const ride = rider('skis', slope(0));
+    expect(ride.sideSlip).toBe(0);
+    ride.vz = -8;
+    expect(ride.sideSlip).toBe(0);
+    ride.vx = 6;
+    expect(ride.sideSlip).toBeCloseTo(0.6);
+    ride.vx = 0;
+    ride.slide = 1;
+    expect(ride.sideSlip).toBeGreaterThan(0.9);
+  });
+
   it('skis change edge quicker than a board', () => {
     const edge = (gear: Gear) => {
       const ride = rider(gear, slope(0.1), 8);

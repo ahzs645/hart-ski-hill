@@ -363,6 +363,11 @@ async function main() {
 
     await page.keyboard.down('KeyD');
     await page.waitForTimeout(500);
+    const scrape = await page.evaluate(() => {
+      const { edge, edgePan, glide } = window.hartRide.audio.snow.h;
+      return { edge: edge.param.value, pan: edgePan.param.value, glide: glide.param.value };
+    });
+    check(scrape.edge > scrape.glide && scrape.pan < 0, 'a right turn brings the outside edge up over the glide without braking');
     await page.keyboard.up('KeyD');
     await page.keyboard.press('Space');
     await page.waitForTimeout(350);

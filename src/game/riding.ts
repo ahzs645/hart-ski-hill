@@ -218,6 +218,11 @@ export class Riding {
     }
   }
 
+  /** Fraction of travel across the edges. Even with the brake off, the skis can wash out in a turn. */
+  get sideSlip(): number {
+    return Math.min(1, Math.abs(this.split().aside) / Math.max(this.speed, 0.1));
+  }
+
   /** How far the rider is turned from the way they are going, in the air or part-way into switch. */
   get turned(): number {
     return this.spin + (this.pivot > 0 ? this.pivot * Math.PI * this.pivotWay : 0);
