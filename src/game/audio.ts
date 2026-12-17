@@ -1,6 +1,7 @@
 /**
  * Ride audio: the snow and the wind (`snowSound.ts`), the boost and the cues, made with Web Audio,
  * and music if the page gives some. It starts after a click or key, as browsers require.
+ * The final soft limiter follows Cold Smoke’s approach (MIT, Copyright (c) 2026 Huisky, NOTICE.md).
  */
 
 import { prepareSnowSound, SnowSound, STILL, type SnowState } from './snowSound';
@@ -16,6 +17,8 @@ export class RideAudio {
   private musicEl: HTMLAudioElement | null = null;
   private musicIndex = 0;
   private muted = false;
+  private paused = false;
+  private away = false;
   private disposed = false;
 
   /** `music`: addresses of tracks, played in turn. */
@@ -49,7 +52,7 @@ export class RideAudio {
     } catch {
       this.ctx = null;
     }
-    if (this.musicEl && this.musicEl.paused && !this.muted) {
+    if (this.musicEl && this.musicEl.paused && !this.quiet) {
       void this.musicEl.play().catch(() => undefined);
     }
   }
@@ -57,10 +60,6 @@ export class RideAudio {
   toggleMuted(): boolean {
     this.muted = !this.muted;
     this.applyMute();
-    if (this.musicEl) {
-      this.musicEl.muted = this.muted;
-      if (!this.muted) void this.musicEl.play().catch(() => undefined);
-    }
     return this.muted;
   }
 
@@ -69,13 +68,28 @@ export class RideAudio {
     this.snow?.update({ ...STILL, ...state });
   }
 
-  /** Fades the lot while the page is away, and back. */
   setAway(away: boolean): void {
-    if (!this.ctx || !this.master) return;
-    this.master.gain.setTargetAtTime(away || this.muted ? 0 : LEVEL, this.ctx.currentTime, away ? 0.04 : 0.25);
+    this.away = away;
+    this.applyMute();
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.applyMute();
+  }
+
+  private get quiet(): boolean {
+    return this.muted || this.paused || this.away;
+  }
+
+  private applyMute(): void {
+    const quiet = this.quiet;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(quiet ? 0 : LEVEL, this.ctx.currentTime, quiet ? 0.025 : 0.15);
+    }
     if (this.musicEl) {
-      if (away) this.musicEl.pause();
-      else if (!this.muted) void this.musicEl.play().catch(() => undefined);
+      if (quiet) this.musicEl.pause();
+      else void this.musicEl.play().catch(() => undefined);
     }
   }
 
@@ -85,7 +99,7 @@ export class RideAudio {
   }
 
   jump(strength: number): void {
-    this.tone(260 + strength * 120, 0.28, 'triangle', 0.09, 520 + strength * 220);
+    this.snow?.pushOff(strength);
   }
 
   /** Meeting the snow at `impact` m/s. */
@@ -113,30 +127,15 @@ export class RideAudio {
   }
 
   rail(): void {
-    this.tone(1240, 0.5, 'triangle', 0.03, 880);
-    this.noiseBurst(0.3, 'bandpass', 2600, 3, 0.08);
+    this.noiseBurst(0.3, 'bandpass', 1900, 2, 0.45);
   }
 
   push(): void {
-    this.noiseBurst(0.18, 'bandpass', 1300, 0.8, 0.05);
+    this.snow?.pushOff(0);
   }
 
-  trick(): void {
-    this.tone(523.25, 0.16, 'sine', 0.07);
-    this.tone(783.99, 0.22, 'sine', 0.06);
-  }
-
-  boost(): void {
-    this.tone(180, 0.3, 'sawtooth', 0.04, 360);
-  }
-
-  wing(): void {
-    this.noiseBurst(0.35, 'bandpass', 900, 0.9, 0.12);
-  }
-
-  drink(): void {
-    this.tone(440, 0.12, 'sine', 0.06);
-    this.tone(659.25, 0.16, 'sine', 0.06);
+  whoosh(): void {
+    this.noiseBurst(0.42, 'bandpass', 650, 0.9, 0.5);
   }
 
   dispose(): void {
@@ -170,12 +169,11 @@ export class RideAudio {
       const el = new Audio();
       el.preload = 'auto';
       el.volume = 0.42;
-      el.muted = this.muted;
       el.loop = false;
       el.addEventListener('ended', () => {
         this.musicIndex = (this.musicIndex + 1) % this.music.length;
         this.loadTrack();
-        if (!this.muted) void this.musicEl?.play().catch(() => undefined);
+        if (!this.quiet) void this.musicEl?.play().catch(() => undefined);
       });
       this.musicEl = el;
       this.loadTrack();
@@ -193,8 +191,19 @@ export class RideAudio {
 
   private buildGraph(ctx: AudioContext): void {
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : LEVEL;
-    master.connect(ctx.destination);
+    master.gain.value = this.quiet ? 0 : LEVEL;
+    // Leave the quiet detail alone and round off peaks when several sounds coincide.
+    const ceiling = ctx.createWaveShaper();
+    const curve = new Float32Array(2049);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / (curve.length - 1) - 0.5) * 3.2;
+      const over = Math.abs(x) - 0.65;
+      curve[i] = over <= 0 ? x : Math.sign(x) * (0.65 + 0.25 * Math.tanh(over / 0.25));
+    }
+    ceiling.curve = curve;
+    const trim = ctx.createGain();
+    trim.gain.value = 1 / 1.6;
+    master.connect(trim).connect(ceiling).connect(ctx.destination);
     this.master = master;
 
     this.snow = new SnowSound(ctx, master);
@@ -227,35 +236,6 @@ export class RideAudio {
       data[i] = last * 3.2;
     }
     return buffer;
-  }
-
-  private applyMute(): void {
-    if (!this.ctx || !this.master) return;
-    this.master.gain.setTargetAtTime(this.muted ? 0 : LEVEL, this.ctx.currentTime, 0.04);
-  }
-
-  private tone(freq: number, duration: number, type: OscillatorType, gainValue: number, endFreq?: number): void {
-    if (!this.ctx || !this.master) return;
-    try {
-      const ctx = this.ctx;
-      const t = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, t);
-      if (endFreq !== undefined) {
-        osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), t + duration);
-      }
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, gainValue), t + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-      osc.connect(gain);
-      gain.connect(this.master);
-      osc.start(t);
-      osc.stop(t + duration + 0.03);
-    } catch {
-      // ignore
-    }
   }
 
   private noiseBurst(duration: number, type: BiquadFilterType, freq: number, q: number, gainValue: number): void {

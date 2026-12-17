@@ -33,10 +33,10 @@ import {
   type RideViewpoint,
   type RideWorld,
 } from './rideRenderer';
-import { MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning } from './riding';
+import { jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning } from './riding';
 import { breezeAt } from './breeze';
 import { SnowThrown, type Throwing } from './snowThrown';
-import { standingTrees } from './world/forest';
+import { clearTrees, standingTrees } from './world/forest';
 import type { LiftLine } from './world/lifts/liftLine';
 import { planLifts } from './world/lifts/plan';
 import { createRideGround } from './world/rideGround';
@@ -167,7 +167,7 @@ const LIFT_REACH_M = 70;
 const SCHOOL_ORDER: SchoolStep[] = ['steer', 'jump', 'tuck'];
 const SCHOOL_CONTENT: Record<SchoolStep, { title: string; keys: string; touch: string }> = {
   steer: { title: 'Steer', keys: 'A / D or ← / →', touch: 'drag your left thumb' },
-  jump: { title: 'Jump', keys: 'hold Space, let go', touch: 'hold Jump, let go' },
+  jump: { title: 'Jump', keys: 'tap Space or hold and release', touch: 'tap Jump or hold and release' },
   tuck: { title: 'Tuck', keys: 'hold W; S brakes', touch: 'push your thumb up; down brakes' },
 };
 
@@ -291,8 +291,11 @@ export class RideView {
   private lean = 0;
   private felt: Felt = { airTime: 0, airLeft: 0, impact: 0, landed: 9, pole: 0, poled: 9, brush: 0, brushed: 9 };
   private tuckAmount = 0;
-  private jumpCharging = false;
-  private jumpWindup = 0;
+  /** Null between presses. A release at zero seconds still gives a hop. */
+  private jumpHeld: number | null = null;
+  private shownCharge = 0;
+  private readonly chargeRing: HTMLElement;
+  private readonly jumpButton: HTMLElement;
   private lying = false;
   private onLift: LiftRide | null = null;
   /** How the lift carries the rider now. */
@@ -321,6 +324,7 @@ export class RideView {
   private forest = 0;
   private passed: { x: number; z: number } | null = null;
   private wind = 1;
+  private breeze = breezeAt(0, 'clear');
   private readonly eye: Point3 = { x: 0, y: 0, z: 0 };
   private readonly cameraTarget: Point3 = { x: 0, y: 0, z: 0 };
   private readonly thrown = new SnowThrown((...snow) => this.stage.throwSnow(...snow));
@@ -460,6 +464,7 @@ export class RideView {
         <div class="hud-score-card" hidden><span class="hud-score-value">0</span><span class="hud-unit">points</span></div>
       </div>
       <button type="button" class="hud-lift-btn" data-action="lift" hidden></button>
+      <div class="ride-hud jump-charge" role="progressbar" aria-label="Jump charge" aria-valuenow="0" hidden>Jump</div>
       <div class="ride-touch">
         <div class="touch-zone" aria-label="Steer: drag left or right. Up tucks, down brakes."><div class="touch-stick" aria-hidden="true"><i></i></div></div>
         <div class="touch-buttons">
@@ -485,7 +490,7 @@ export class RideView {
             <span><kbd>W</kbd>/<kbd>↑</kbd> tuck, and push along the flat</span>
             <span><kbd>S</kbd>/<kbd>↓</kbd> <span class="help-brake"></span></span>
             <span><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> steer; in the air, spin</span>
-            <span><kbd>Space</kbd> hold, let go to jump; held over a lip it jumps by itself</span>
+            <span><kbd>Space</kbd> tap to hop, hold and release to jump, or hold through a lip</span>
             <span><kbd>Shift</kbd>/<kbd>J</kbd>/<kbd>K</kbd> grab in the air; on the snow, turn backwards (switch)</span>
             <span><kbd>E</kbd>/<kbd>B</kbd> boost · <kbd>G</kbd> wing · <kbd>F</kbd> suit · <kbd>Q</kbd> drink</span>
             <span>Drag to look around · <kbd>V</kbd> look back · <kbd>L</kbd> lift · <kbd>X</kbd> lie down</span>
@@ -498,7 +503,7 @@ export class RideView {
             <span><b>Left thumb</b> drag to steer; in the air, spin</span>
             <span><b>Push up</b> tuck, and push along the flat</span>
             <span><b>Pull down</b> <span class="help-brake"></span></span>
-            <span><b>Jump</b> hold, let go to pop; held over a lip it pops by itself</span>
+            <span><b>Jump</b> tap to hop, hold and release to jump, or hold through a lip</span>
             <span><b>Drag the view</b> look around</span>
             <span><b>Switch</b> ride backwards; in the air it is <b>Grab</b></span>
           </div>
@@ -586,6 +591,8 @@ export class RideView {
     this.brakeHelp = this.root.querySelectorAll<HTMLElement>('.help-brake');
     this.liftButton = q<HTMLButtonElement>('.hud-lift-btn');
     this.grabButton = q<HTMLElement>('[data-touch="grab"]');
+    this.chargeRing = q<HTMLElement>('.jump-charge');
+    this.jumpButton = q<HTMLElement>('[data-touch="jump"]');
     this.boostButton = q<HTMLElement>('[data-touch="boost"]');
     const abilityEls = {} as Record<AbilityKey, { button: HTMLButtonElement; state: HTMLElement; fill: HTMLElement }>;
     for (const key of ABILITY_KEYS) {
@@ -608,11 +615,13 @@ export class RideView {
 
     // The ride and its picture are made from one reading of the hill.
     const fields = new RunFields(groomedLines(hill.runs), hill.terrain.localWidth, hill.terrain.localHeight);
+    const surveyedTrees = clearTrees(hill);
     const world: RideWorld = {
       field: fields.field,
       fields,
       shapes: snowShapes(hill.runs),
-      trees: standingTrees(hill),
+      surveyedTrees,
+      trees: standingTrees(hill, surveyedTrees),
       rails: parkRails(hill),
       lifts: planLifts(hill),
     };
@@ -658,8 +667,9 @@ export class RideView {
     this.bindUi();
     this.controls = new RideControls(this.root, {
       onJumpDown: () => this.jumpDown(),
-      onJumpUp: () => {
-        if (this.jumpCharging) this.releaseJump();
+      onJumpUp: (cancelled) => {
+        if (cancelled) this.jumpHeld = null;
+        else this.releaseJump();
       },
       onTouchChange: (touch) => {
         this.touch = touch;
@@ -749,6 +759,7 @@ export class RideView {
 
   setActive(active: boolean): void {
     this.active = active;
+    this.audio.setPaused(!active || this.paused);
     if (active) {
       this.resize();
       this.lastTime = performance.now();
@@ -758,8 +769,7 @@ export class RideView {
       }
     } else {
       this.controls.clear();
-      this.jumpCharging = false;
-      this.jumpWindup = 0;
+      this.jumpHeld = null;
       this.boosting = false;
       this.audio.setBoost(false);
       this.running = false;
@@ -830,8 +840,7 @@ export class RideView {
     this.ride.place(this.spawn.x, this.spawn.z, this.spawn.heading);
     this.boost = 1;
     this.boosting = false;
-    this.jumpCharging = false;
-    this.jumpWindup = 0;
+    this.jumpHeld = null;
     this.lean = 0;
     this.tuckAmount = 0;
     this.lying = false;
@@ -850,8 +859,6 @@ export class RideView {
       this.maxDrop = 0;
       this.score = 0;
       this.recording.clear();
-      this.jumpCharging = false;
-      this.jumpWindup = 0;
       this.schoolSteps.steer = false;
       this.schoolSteps.jump = false;
       this.schoolSteps.tuck = false;
@@ -986,14 +993,14 @@ export class RideView {
       return;
     }
     this.paused = paused;
+    this.audio.setPaused(paused || !this.active);
     this.pauseEl.hidden = !paused;
     this.pauseButton.setAttribute('aria-label', paused ? 'Resume game' : 'Pause game');
     this.pauseButton.title = paused ? 'Resume (Esc)' : 'Pause (Esc)';
     this.pauseButton.classList.toggle('is-paused', paused);
     if (paused) {
       this.controls.clear();
-      this.jumpCharging = false;
-      this.jumpWindup = 0;
+      this.jumpHeld = null;
       this.boosting = false;
       this.audio.setBoost(false);
       if (!silent) this.showToast('Paused');
@@ -1015,6 +1022,11 @@ export class RideView {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (!this.active) return;
+    if (this.stage.waiting) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.code === 'KeyM' || event.code === 'Escape') this.callbacks.onOpenMap();
+      return;
+    }
     const target = event.target as HTMLElement | null;
     if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
     // The browser's own shortcuts, and those of the page around the ride.
@@ -1108,15 +1120,12 @@ export class RideView {
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     this.controls.keyUp(event.code);
-    if (event.code === 'Space' && this.jumpCharging) {
-      this.releaseJump();
-    }
+    if (event.code === 'Space') this.releaseJump();
   };
 
   private readonly onWindowBlur = (): void => {
     this.controls.clear();
-    this.jumpCharging = false;
-    this.jumpWindup = 0;
+    this.jumpHeld = null;
     // Looking elsewhere: a ride under way waits, and is quiet.
     if (this.active && this.started && !this.replayMode && !this.photo) this.setPaused(true, true);
     this.audio.setAway(true);
@@ -1189,8 +1198,7 @@ export class RideView {
     }
     this.setPaused(false, true);
     this.controls.clear();
-    this.jumpCharging = false;
-    this.jumpWindup = 0;
+    this.jumpHeld = null;
     this.audio.setBoost(false);
     this.audio.setMotion();
     this.finishCard.hide();
@@ -1355,18 +1363,17 @@ export class RideView {
     slot.cooldown = config.cooldown;
     slot.duration = config.duration;
     slot.cooldownTotal = config.cooldown;
+    this.updateAbilityHud();
     this.audio.resume();
+    this.audio.whoosh();
     if (key === 'wing') {
       if (this.ride.grounded || this.ride.rail) this.ride.jump(4.6);
       else this.ride.vy = Math.max(this.ride.vy, 4.6);
-      this.audio.wing();
       this.showToast('Wing deployed — glide');
     } else if (key === 'suit') {
-      this.audio.trick();
       this.showToast('Wingsuit on — faster, floatier airs');
     } else {
       this.ride.speed = Math.min(MAX_SPEED, this.ride.speed + 5.5);
-      this.audio.drink();
       this.showToast('Energy drink — speed burst and boost refill');
     }
   }
@@ -1387,19 +1394,29 @@ export class RideView {
     if (this.lying) this.toggleLieDown(false);
     else if (this.onLift) {
       if (!this.onLift.aloft(this.clock)) this.dismountLift();
-    } else if ((this.ride.grounded || this.ride.rail) && this.ride.down === 0) {
-      this.jumpCharging = true;
-      this.jumpWindup = 0;
+    } else if (this.jumpHeld === null && !this.ride.pushingOff && (this.ride.grounded || this.ride.rail) && this.ride.down === 0) {
+      this.jumpHeld = 0;
     }
   }
 
+  private showCharge(): void {
+    const charge = jumpCharge(this.jumpHeld ?? 0);
+    if (this.shownCharge === charge) return;
+    this.shownCharge = charge;
+    this.chargeRing.hidden = !charge || this.touch;
+    this.chargeRing.setAttribute('aria-valuenow', String(Math.round(charge * 100)));
+    this.chargeRing.style.setProperty('--charge', String(charge));
+    if (charge) this.jumpButton.style.setProperty('--charge', String(charge));
+    else this.jumpButton.style.removeProperty('--charge');
+  }
+
   private releaseJump(): void {
-    this.jumpCharging = false;
-    const charge = this.jumpWindup;
-    this.jumpWindup = 0;
+    if (this.jumpHeld === null) return;
+    const charge = jumpCharge(this.jumpHeld);
+    this.jumpHeld = null;
     const { ride } = this;
     if (this.replayMode || this.lying || this.onLift || ride.down > 0 || (!ride.grounded && !ride.rail)) return;
-    ride.jump(4.4 + charge * 3.2);
+    if (!ride.pushOff(charge)) return;
     this.markSchoolStep('jump');
     this.audio.jump(charge);
     this.showToast(charge > 0.8 ? 'Big air!' : 'Jump');
@@ -1454,8 +1471,7 @@ export class RideView {
         this.showToast(BUMP_TEXT[event.cause]);
         break;
       case 'fall':
-        this.jumpCharging = false;
-        this.jumpWindup = 0;
+        this.jumpHeld = null;
         this.audio.crash();
         this.thrown.land(7, this.throwing());
         this.showToast(FALL_TEXT[event.cause]);
@@ -1468,7 +1484,6 @@ export class RideView {
   private scoreTrick(name: string, points: number): void {
     this.score += points;
     this.showToast(`${name}! +${points}`);
-    this.audio.trick();
   }
 
   /** The lift button: on when the rider could step onto one, or is riding one. */
@@ -1505,8 +1520,7 @@ export class RideView {
     this.onLift = lift;
     this.ride.place(this.ride.pos.x, this.ride.pos.z, this.ride.heading);
     this.boosting = false;
-    this.jumpCharging = false;
-    this.jumpWindup = 0;
+    this.jumpHeld = null;
     this.pace = 1;
     this.runClock.stop();
     for (const key of ABILITY_KEYS) this.abilities[key].active = 0;
@@ -1581,8 +1595,7 @@ export class RideView {
       this.lying = true;
       this.ride.place(this.ride.pos.x, this.ride.pos.z, this.ride.heading);
       this.boosting = false;
-      this.jumpCharging = false;
-      this.jumpWindup = 0;
+      this.jumpHeld = null;
       this.audio.resume();
       this.showToast('Resting — X or movement to stand');
     } else {
@@ -1615,8 +1628,7 @@ export class RideView {
     this.pace = 1;
     this.lying = false;
     this.boosting = false;
-    this.jumpCharging = false;
-    this.jumpWindup = 0;
+    this.jumpHeld = null;
     this.audio.setBoost(false);
     this.finishCard.hide();
     this.rideCamera = this.cameraMode;
@@ -1720,7 +1732,7 @@ export class RideView {
       grabbing: ride.grabbing,
       wing: this.abilities.wing.active > 0 && !this.onLift,
       suit: this.abilities.suit.active > 0 && !this.onLift,
-      windup: this.jumpCharging ? this.jumpWindup : 0,
+      windup: jumpCharge(this.jumpHeld ?? 0),
       bite: ride.bite * telling,
       deep: ride.deep * telling,
       weight: ride.load,
@@ -1865,6 +1877,13 @@ export class RideView {
     if (!this.running) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
+    if (this.stage.waiting) {
+      // Send the view even before the worker has answered. Never spend a run,
+      // replay time or controls behind the loading screen.
+      this.draw();
+      this.rafId = requestAnimationFrame(this.tick);
+      return;
+    }
     this.picksUp = Math.min(1, this.picksUp + (dt * (1 - PICK_UP.from)) / PICK_UP.seconds);
     if (this.photo) {
       this.movePhoto(dt);
@@ -1875,6 +1894,7 @@ export class RideView {
       this.update(dt * this.pace * this.picksUp);
       this.draw(dt);
     }
+    this.showCharge();
     this.watchFrameRate(now);
     this.rafId = requestAnimationFrame(this.tick);
   };
@@ -1967,11 +1987,14 @@ export class RideView {
     else this.boost = Math.min(1, this.boost + dt / 9);
     this.audio.setBoost(this.boosting);
 
-    if (this.jumpCharging) {
-      if (ride.grounded || ride.rail) this.jumpWindup = Math.min(1, this.jumpWindup + dt / 0.45);
-      else if (this.jumpWindup > 0) this.jumpWindup = Math.max(0, this.jumpWindup - dt);
-      // Still held as the lip comes: the legs fire by themselves, at the moment that sends the rider highest.
-      if (this.jumpWindup > 0.2 && ride.atLip) this.releaseJump();
+    if (this.jumpHeld !== null) {
+      if (ride.grounded || ride.rail) {
+        this.jumpHeld += dt;
+        if (this.jumpHeld >= 0.1 && ride.atLip) this.releaseJump();
+      } else {
+        // A takeoff without a release must not wind up another jump on landing.
+        this.jumpHeld = null;
+      }
     }
 
     const extras = { wing: this.abilities.wing.active > 0, suit: this.abilities.suit.active > 0 };
@@ -1979,7 +2002,6 @@ export class RideView {
     this.groomed = this.ground.surfaceAt(ride.pos.x, ride.pos.z).groomed;
     for (const finish of this.runClock.step(dt, ride.pos, ride.speed, ride.gear, this.fair)) {
       this.finishCard.show(finish);
-      if (finish.best) this.audio.trick();
     }
 
     // Timer, score and drop tracking.
@@ -1996,11 +2018,12 @@ export class RideView {
     }
 
     // Skier animation state.
-    this.tuckAmount += ((input.tuck && ride.down === 0 ? 1 : 0) - this.tuckAmount) * ease(8, dt);
+    const tucking = input.tuck && this.jumpHeld === null && !ride.pushingOff && ride.down === 0;
+    this.tuckAmount += ((tucking ? 1 : 0) - this.tuckAmount) * ease(8, dt);
     this.lean += (ride.edge * clamp(ride.speed / 14, 0, 1) - this.lean) * ease(9, dt);
 
     this.easeTime(dt, extras.wing || extras.suit);
-    this.hear(dt, input.tuck);
+    this.hear(dt, tucking);
     this.recordReplay();
     this.updateSkierTransform(dt);
     this.updateSpray(dt);
@@ -2148,6 +2171,7 @@ export class RideView {
     }
     this.audio.setMotion({
       speed: ride.speed,
+      airSpeed: Math.hypot(ride.vx - this.breeze.x, ride.vy, ride.vz - this.breeze.z),
       contact: ride.grounded,
       lateral: clamp(this.lateral, -2, 2),
       skid: Math.max(Math.abs(ride.slide), ride.plough * 0.6, ride.down > 0 ? 0.8 : 0),
@@ -2180,7 +2204,7 @@ export class RideView {
 
   /** The snow in the air goes on falling whatever the rider does, and clear cold air glitters by day. */
   private updateAir(dt: number): void {
-    const breeze = breezeAt(this.clock, this.conditions.weather);
+    const breeze = (this.breeze = breezeAt(this.clock, this.conditions.weather));
     this.wind = windOf(this.conditions) * (0.8 + 0.75 * breeze.gust);
     this.shakeTrees(dt, breeze.gust);
     if (this.glitters) this.thrown.glitter(dt, this.eye, this.ride.heading);
@@ -2352,7 +2376,7 @@ export class RideView {
     this.hudRun.classList.toggle('is-off-piste', this.currentRun === 'Off-piste');
     this.updateAbilityHud();
     this.boostButton.style.setProperty('--boost', String(boostPct));
-    this.grabButton.textContent = this.ride.grounded || this.onLift ? 'Switch' : 'Grab';
+    this.grabButton.textContent = (this.ride.grounded && !this.ride.pushingOff) || this.onLift ? 'Switch' : 'Grab';
 
     this.minimapTimer -= 0.06;
     if (this.minimapTimer <= 0) {

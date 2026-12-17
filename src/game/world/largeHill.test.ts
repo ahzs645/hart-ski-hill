@@ -67,6 +67,17 @@ describe('ground tiles', () => {
 });
 
 describe('clearing trees by a line index', () => {
+  it('keeps poles exactly five metres apart, including across a cell edge', () => {
+    const poles = new LineReach([], 5);
+    expect(poles.near(2, -17)).toBe(false);
+    poles.addPoint({ x: -2, z: -17 });
+    expect(poles.near(2, -17, false)).toBe(true);
+    expect(poles.near(2, -14, false)).toBe(false);
+    expect(poles.near(2, -14)).toBe(true);
+    poles.addPoint({ x: 2, z: -14 });
+    expect(poles.near(2, -14, false)).toBe(true);
+  });
+
   it('answers as measuring to every run does', () => {
     const hill = loadHart();
     const runs = hill.runs.map((r) => r.local);

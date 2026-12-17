@@ -5,7 +5,7 @@
  * opened by what the rider does, so nothing clicks and nothing is made while riding but one-shots.
  *
  * Ported from Cold Smoke's `18_sound.js` (MIT, Copyright (c) 2026 Huisky; NOTICE.md): its noise
- * materials, filters and levels, fed here from this ride's own physics. Its music is not here.
+ * materials and filters, mixed here for this ride’s own physics. Its music is not here.
  */
 
 const PI = Math.PI;
@@ -34,6 +34,8 @@ function random(seed: number): () => number {
 export interface SnowState {
   /** m/s. */
   speed: number;
+  /** Rider velocity relative to this gust, including the fall through the air, m/s. */
+  airSpeed?: number;
   /** On the snow. */
   contact: boolean;
   /** The push of the turn, in body weights: right turns positive. */
@@ -54,7 +56,7 @@ export interface SnowState {
   wind: number;
 }
 
-/** Still, and off the snow: what a paused ride sounds like, which is only the mountain. */
+/** Still and off the snow. Only the mountain is heard. */
 export const STILL: SnowState = {
   speed: 0, contact: false, lateral: 0, skid: 0, load: 1, powder: 0, tuck: 0, edge: 0, forest: 0, wind: 1,
 };
@@ -338,7 +340,8 @@ export function prepareSnowSound(): void {
 /** The instrument: built once on a context, then told each frame what the rider is doing. */
 export class SnowSound {
   private readonly material: Material;
-  private readonly out: GainNode;
+  private readonly bus: GainNode;
+  private powder = 0;
   private readonly h: Record<string, Param> = {};
   private readonly thump: { osc: OscillatorNode; gain: GainNode };
   private readonly crunch: GainNode;
@@ -373,9 +376,8 @@ export class SnowSound {
 
     // One compressor over the lot, so a landing or a hard scrape never clips.
     const squeeze = new DynamicsCompressorNode(ctx, { threshold: -15, knee: 10, ratio: 3.5, attack: 0.004, release: 0.16 });
-    this.out = gain(1);
-    const bus = gain(1);
-    chain(bus, squeeze, this.out, to);
+    const bus = (this.bus = gain(1));
+    chain(bus, squeeze, to);
 
     // ---- wind: a rumble that beats on each ear by itself, reaching higher the faster it blows
     const pink = loop(m.pink, 1, 0.2);
@@ -417,7 +419,7 @@ export class SnowSound {
     gustDepth.connect(gust.gain);
     hold('mountain', far.gain);
     // A thin whistle when it is fast.
-    const whistle = filter('bandpass', 900, 18);
+    const whistle = filter('bandpass', 900, 6);
     const whistleGain = gain();
     chain(white, whistle, whistleGain, bus);
     hold('whistleHz', whistle.frequency);
@@ -518,7 +520,7 @@ export class SnowSound {
 
   private play(buffer: AudioBuffer, loud: number, side: number, rate = 1, at = this.ctx.currentTime): void {
     const source = new AudioBufferSourceNode(this.ctx, { buffer, playbackRate: rate });
-    source.connect(new GainNode(this.ctx, { gain: loud })).connect(new StereoPannerNode(this.ctx, { pan: clamp(side, -1, 1) })).connect(this.out);
+    source.connect(new GainNode(this.ctx, { gain: loud })).connect(new StereoPannerNode(this.ctx, { pan: clamp(side, -1, 1) })).connect(this.bus);
     source.start(at);
   }
 
@@ -531,6 +533,7 @@ export class SnowSound {
     const t = this.ctx.currentTime;
     const dt = clamp(t - this.last, 0, 0.1);
     this.last = t;
+    this.powder = s.powder;
     const v = s.speed;
     const fast = sat(v / 34);
     this.contact = damp(this.contact, s.contact ? 1 : 0, s.contact ? 40 : 28, dt);
@@ -538,19 +541,21 @@ export class SnowSound {
 
     // ---- wind: the trees shut it out, a tuck slips through it
     const open = (1 - 0.55 * s.forest) * clamp(s.wind, 0.2, 3);
-    const reach = (300 + 830 * (v / 34) ** 1.1) * (1 + 0.12 * s.tuck);
+    const airSpeed = s.airSpeed ?? v;
+    const rush = sat(airSpeed / 34);
+    const reach = (260 + 840 * rush ** 1.1) * (1 + 0.12 * s.tuck);
     this.set('windLow1', reach, 0.06);
     this.set('windLow2', reach * 1.12, 0.06);
-    this.set('windShelf', lerp(-7, -1.5, smooth(6, 28, v)), 0.06);
-    this.set('wind', (0.14 * open + 2.8 * fast ** 2.05) * (1 - 0.22 * s.tuck) * (s.contact || v < 1 ? 1 : 1.15), 0.06);
-    const beating = (0.22 + 0.26 * fast) * (1 - 0.25 * s.tuck);
+    this.set('windShelf', lerp(-7, -2, smooth(6, 28, airSpeed)), 0.06);
+    this.set('wind', (0.045 * open + 1.65 * rush ** 2) * (1 - 0.25 * s.tuck) * (1 - 0.2 * s.forest), 0.08);
+    const beating = (0.18 + 0.22 * rush) * (1 - 0.25 * s.tuck);
     this.set('beat0', beating, 0.2);
     this.set('beat1', beating, 0.2);
-    this.set('beatRate', (70 + 4.6 * v) / RATE, 0.1);
+    this.set('beatRate', (70 + 4.6 * airSpeed) / RATE, 0.1);
     this.set('windPan', clamp(-s.edge * 0.22, -0.3, 0.3), 0.15);
-    this.set('mountain', 0.55 * open * lerp(1, 0.5, fast), 0.4);
-    this.set('whistleHz', 760 + 950 * fast, 0.2);
-    this.set('whistle', 1.5 * smooth(13, 30, v) * (1 - 0.5 * s.forest), 0.3);
+    this.set('mountain', 0.115 * open * lerp(1, 0.5, rush), 0.4);
+    this.set('whistleHz', 650 + 800 * rush, 0.2);
+    this.set('whistle', 0.22 * smooth(18, 34, airSpeed) * (1 - 0.5 * s.forest), 0.3);
 
     // ---- how hard the edges are moving snow
     this.loadSlow = damp(this.loadSlow, s.contact ? s.load : 0, 9, dt);
@@ -565,12 +570,12 @@ export class SnowSound {
     this.set('glideLow', lerp(13000, 3600, s.powder * 0.9), 0.2);
     this.set('glideRate', 0.8 + 0.5 * fast, 0.2);
     const hz = lerp(1650, 1050, skid) * (0.82 + 0.4 * fast) * lerp(1, 0.6, s.powder);
-    this.set('edge', on * 2.5 * sat(scrape * 0.85) ** 0.8 * lerp(1, 0.8, s.powder), 0.04);
+    this.set('edge', on * 1.15 * sat(scrape * 0.85) ** 0.8 * lerp(1, 0.55, s.powder), 0.04);
     this.set('edgeHz', hz, 0.06);
     this.set('edgePeak', hz * 0.96, 0.06);
-    this.set('edgeLow', lerp(13000, 3000, s.powder * 0.85), 0.2);
+    this.set('edgeLow', lerp(9000, 2700, s.powder), 0.2);
     this.set('edgeBody', 0.08 + 0.2 * skid * firm, 0.1);
-    this.set('edgeAir', lerp(0.52, 0.12, s.powder), 0.2);
+    this.set('edgeAir', lerp(0.32, 0.09, s.powder), 0.2);
     this.set('chatter', 0.07 + 0.2 * skid * firm, 0.1);
     // Snow goes to the outside of the turn, and is heard there.
     const side = -(Math.sign(s.lateral) || 1) * sat(tilt / 0.35) * sat(scrape * 3);
@@ -589,13 +594,13 @@ export class SnowSound {
     const g = Math.abs(s.lateral);
     const press = sat((s.load - 1) * 0.9) * 0.6 + sat(tilt / 1.2) * 0.55 + sat((s.load - this.loadSlow) * 1.2) * 0.5;
     const slow = smooth(0.4, 3, v);
-    this.set('creak', 3 * on * sat(press) * slow * lerp(1, 0.5, smooth(10, 30, v)) * (1 - 0.8 * s.powder) + 0.16 * on * slow * firm, 0.03);
+    this.set('creak', 0.65 * on * sat(press) * slow * lerp(1, 0.25, smooth(8, 24, v)) * firm, 0.03);
     this.set('creakRate', 0.85 + 0.55 * fast + 0.15 * sat(g), 0.1);
     this.set('creakPeak', lerp(1700, 900, sat(press)), 0.08);
     if (on > 0.6 && v > 1 && v < 24 && s.powder < 0.7 && dt > 0) {
       const rise = (g - this.lateralWas) / dt;
       if ((rise > 2.2 && g > 0.35) || (s.load - this.loadWas) / dt > 16)
-        this.chirp((0.36 + 0.5 * sat(press)) * lerp(1, 0.5, smooth(8, 24, v)), side * 0.35, 0.95 + 0.4 * fast);
+        this.chirp((0.09 + 0.17 * sat(press)) * firm * lerp(1, 0.5, smooth(8, 24, v)), side * 0.35, 0.95 + 0.4 * fast);
     }
     this.lateralWas = g;
     this.loadWas = s.load;
@@ -603,12 +608,22 @@ export class SnowSound {
 
   private chirp(loud: number, side: number, rate: number): void {
     const t = this.ctx.currentTime;
-    if (t - this.chirpedAt < 0.3) return;
+    if (t - this.chirpedAt < 0.55) return;
     this.chirpedAt = t;
     this.play(this.next(this.material.chirps), loud, side, rate * (0.95 + 0.1 * Math.random()));
   }
 
-  /** Meeting the snow at `impact` m/s: a thump, the crust giving, and snow falling back. */
+  /** Snow packs under the legs, then scatters as they straighten. */
+  pushOff(strength: number): void {
+    const t = this.ctx.currentTime;
+    const k = sat(strength);
+    const lift = t + 0.07 * (1 + k);
+    this.sift.pan.pan.setTargetAtTime(0, t, 0.012);
+    SnowSound.hit(this.crunch.gain, t, (0.22 + 0.27 * k) * (1 - 0.45 * this.powder), 0.012, 0.045, 0.03);
+    SnowSound.hit(this.sift.gain.gain, lift - 0.04, (0.08 + 0.17 * k) * (1 + this.powder), 0.015, 0.04, 0.085);
+  }
+
+  /** A landing drives the bases into the snow, with a sharper attack on hardpack. */
   land(impact: number): void {
     const t = this.ctx.currentTime;
     const k = sat(impact / 5.5);
@@ -616,10 +631,11 @@ export class SnowSound {
     osc.frequency.cancelScheduledValues(t);
     osc.frequency.setValueAtTime(lerp(92, 128, k), t);
     osc.frequency.exponentialRampToValueAtTime(42, t + 0.17);
-    SnowSound.hit(gain.gain, t, 0.12 + 0.3 * k, 0.003, 0.022, 0.075);
-    SnowSound.hit(this.crunch.gain, t, 1.3 * (0.3 + 0.7 * k), 0.002, 0.03, 0.055);
-    SnowSound.hit(this.sift.gain.gain, t + 0.015, 0.5 * k, 0.012, 0.09, 0.17);
-    this.chirp(0.35 + 0.5 * k, 0, 0.9);
+    this.sift.pan.pan.setTargetAtTime(0, t, 0.01);
+    SnowSound.hit(gain.gain, t, 0.38 * k, 0.004, 0.022, 0.075);
+    SnowSound.hit(this.crunch.gain, t, k * (1 - 0.55 * this.powder), 0.003, 0.03, 0.055);
+    SnowSound.hit(this.sift.gain.gain, t + 0.015, (0.24 + 0.2 * this.powder) * k, 0.012, 0.09, 0.17);
+    this.chirpedAt = t;
   }
 
   /** A trunk, or the ground, taken hard. */

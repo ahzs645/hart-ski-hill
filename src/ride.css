@@ -1403,6 +1403,28 @@
   font-size: 15px;
 }
 
+/* Beside the rider so the feet and the lip stay in sight through takeoff. */
+.ride-root .jump-charge {
+  left: calc(50% + clamp(80px, 16vmin, 160px));
+  bottom: 22%;
+  transform: translateX(-50%);
+  width: 62px;
+  height: 62px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  box-shadow: var(--hud-shadow);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ride-root .jump-charge,
+.touch-buttons [data-touch='jump'].is-held {
+  background:
+    radial-gradient(closest-side, var(--hud-surface) 82%, transparent 85%),
+    conic-gradient(var(--hud-accent) calc(var(--charge, 0) * 1turn), var(--hud-well) 0);
+}
+
 .touch-buttons [data-touch='boost'] {
   bottom: 0;
   left: 0;

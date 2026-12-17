@@ -8,9 +8,9 @@ https://github.com/huiskylabs/cold-smoke. Copyright (c) 2026 Huisky. MIT licence
 
 | Here | From Cold Smoke | What |
 | --- | --- | --- |
-| `src/game/snowSound.ts` | `src/18_sound.js` | Ported: the noise materials, filters and levels of the sound of riding |
+| `src/game/snowSound.ts`, `src/game/audio.ts` | `src/18_sound.js` | Adapted the noise materials and filters. The mix and output limiter are tuned for this ride. |
 | `src/game/snowThrown.ts`, `src/game/world/sprayPuffs.ts` | `src/10_spray.js`, `src/10b_grains.js` | Written after: the fine part, the grains and the crystals of thrown snow, and how the sheet goes with the turn and the snow |
-| `src/game/riding.ts` | `src/07_game.js` | Written after its handling ideas: the late bite of the edges, driving them inside a turn, the jump that fires at a lip, branches that drag |
+| `src/game/riding.ts` | `src/07_game.js` | Handling ideas include late edge bite, driving through a turn, timed leg extension along the snow normal, automatic release at a lip and dragging branches. |
 | `src/game/figure/sdf.ts` | `src/06_sdfmesh.js`, `src/08_skier.js` (`buildBody`) | Ported and cut down: distance-field shapes and the surface-nets mesher |
 | `src/game/figure/skeleton.ts` | `src/08_skier.js` (`half`, `knee`) | Written after: half-way bones at the joints, the shin held square in its boot |
 | `src/game/figure/clothes.ts` | `src/08_skier.js` (`buildBody`) | Written after: the body's make-up of soft shapes, with other measurements |

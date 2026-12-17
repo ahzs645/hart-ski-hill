@@ -8,23 +8,12 @@ import type { Land } from '../../terrain/surroundings';
 import { groomingOf } from '../../hill/grooming';
 import { insideOrBy } from '../liftRide';
 import type { Rail } from '../riding';
+import { LineReach } from './lineReach';
 import { besideRun, isPark } from './snowShapes';
+export { distanceToPath } from './lineReach';
 
 const SNOW = new THREE.Color('#eef2fb');
 const WALLS = ['#8b7a70', '#a39789', '#6f7a83', '#8a5f52', '#b0a79a', '#5f6b62', '#7d7468'].map((c) => new THREE.Color(c));
-
-export function distanceToPath(x: number, z: number, line: Vec2[]): number {
-  let best = Infinity;
-  for (let i = 1; i < line.length; i++) {
-    const a = line[i - 1];
-    const dx = line[i].x - a.x;
-    const dz = line[i].z - a.z;
-    const len2 = dx * dx + dz * dz || 1;
-    const t = Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / len2));
-    best = Math.min(best, Math.hypot(x - a.x - dx * t, z - a.z - dz * t));
-  }
-  return best;
-}
 
 interface Station extends Vec2 {
   /** Unit direction of travel. */
@@ -233,6 +222,16 @@ export function createRunFurniture(hill: Hill): THREE.Group {
   const { land, terrain, runs } = hill;
   const matte = (color: string) => new THREE.MeshStandardMaterial({ color, roughness: 0.7 });
 
+  // Index once per width. Testing every segment and all the earlier poles for
+  // each candidate cost more than building the rest of a large hill together.
+  const edges = new Map<number, LineReach>();
+  for (const run of runs) {
+    const width = groomingOf(run).halfWidthM;
+    if (!edges.has(width)) edges.set(width, new LineReach([], width));
+    edges.get(width)!.add(run.local);
+  }
+  const runsByWidth = [...edges.values()];
+  const placed = new LineReach([], 5);
   const poles: { x: number; y: number; z: number; color: THREE.Color }[] = [];
   for (const run of runs) {
     const color = new THREE.Color(difficultyStyle(run.difficulty).color);
@@ -243,8 +242,9 @@ export function createRunFurniture(hill: Hill): THREE.Group {
         const x = s.x - s.tz * edge * side;
         const z = s.z + s.tx * edge * side;
         if (!terrain.contains(x, z, -2)) continue;
-        if (runs.some((other) => distanceToPath(x, z, other.local) < groomingOf(other).halfWidthM)) continue;
-        if (poles.some((p) => Math.hypot(p.x - x, p.z - z) < 5)) continue;
+        if (runsByWidth.some((reach) => reach.near(x, z, false))) continue;
+        if (placed.near(x, z, false)) continue;
+        placed.addPoint({ x, z });
         poles.push({ x, y: land.elevationAt(x, z), z, color });
       }
     });

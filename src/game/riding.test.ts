@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { stickToInput } from './controls';
 import type { Gear } from './rider';
-import { Riding, type RideEvent, type RideGround, type RideInput, type RideTuning } from './riding';
+import { jumpCharge, Riding, type RideEvent, type RideGround, type RideInput, type RideTuning } from './riding';
 
 const TUNING: RideTuning = { gravityScale: 1, dragScale: 1, turnScale: 1, boostStrength: 1, falls: true };
 const IDLE: RideInput = { steer: 0, tuck: false, brake: false, boost: false, grab: false };
@@ -260,6 +260,51 @@ describe('riding', () => {
     };
     expect(poles('skis')).toEqual([-1, 1, -1, 1, -1]);
     expect(poles('board')).toEqual([]);
+  });
+
+  it('charges quickly, tops out at 650 ms and extends the legs before takeoff', () => {
+    expect(jumpCharge(0)).toBe(0);
+    expect(jumpCharge(0.325)).toBeCloseTo(0.75);
+    expect(jumpCharge(0.65)).toBe(1);
+    expect(jumpCharge(4)).toBe(1);
+    const ride = rider('skis', slope(0), 8);
+    expect(ride.pushOff(1)).toBe(true);
+    go(ride, 0.1);
+    expect(ride.grounded).toBe(true);
+    expect(ride.pushOff(1)).toBe(false);
+    expect(types(go(ride, 0.1))).toEqual(['takeoff']);
+    expect(ride.pushOff(1)).toBe(false);
+    expect(types(go(ride, 1))).toEqual(['land']);
+    ride.pushOff(1);
+    ride.place(0, 0, 0);
+    expect(types(go(ride, 1))).not.toContain('takeoff');
+  });
+
+  it.each([30, 60, 120])('gives a hop, a higher jump and extra pop on a board at %i fps', (fps) => {
+    const apex = (gear: Gear, charge: number) => {
+      const ride = rider(gear, slope(0), 9);
+      ride.pushOff(charge);
+      let high = 0;
+      for (let frame = 0; frame < fps; frame++) {
+        ride.step(1 / fps, IDLE, { wing: false, suit: false });
+        high = Math.max(high, ride.y - 500);
+      }
+      return high;
+    };
+    expect(apex('skis', 0)).toBeCloseTo(0.11, 1);
+    expect(apex('skis', 1)).toBeCloseTo(0.55, 1);
+    expect(apex('board', 1)).toBeCloseTo(0.79, 1);
+  });
+
+  it('pushes away from a slope while carrying the downhill momentum', () => {
+    const ride = rider('skis', slope(0.4), 12);
+    const rolling = rider('skis', slope(0.4), 12);
+    ride.pushOff(1);
+    go(ride, 0.15);
+    go(rolling, 0.15);
+    expect(ride.vz).toBeGreaterThan(rolling.vz + 1);
+    expect(ride.vy).toBeLessThan(0);
+    expect(ride.vy + 0.4 * ride.vz).toBeGreaterThan(3);
   });
 
   it('knows the lip of a jump before it, and not a roll or the flat', () => {

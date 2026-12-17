@@ -101,6 +101,8 @@ export interface RideWorld {
   fields: RunFields;
   /** Jumps and moguls: snow shaped on top of the ground. */
   shapes: SnowShape[];
+  /** The same clear trees at their surveyed height, for a host renderer. */
+  surveyedTrees: HillTree[];
   /** The trees clear of the runs and lifts, at the height they are drawn and hit. */
   trees: HillTree[];
   rails: Rail[];
@@ -205,6 +207,8 @@ export interface RideRendererSetup {
 }
 
 export interface RideRenderer {
+  /** Keep the rider at the start while an asynchronous renderer draws the first frame. */
+  readonly waiting?: boolean;
   /** The canvas a clip is recorded from, or null when the picture is not on one in this page. */
   readonly canvas: HTMLCanvasElement | null;
   setGear(gear: Gear): void;

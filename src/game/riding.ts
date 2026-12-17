@@ -3,7 +3,7 @@
  * the gear points one way, the rider moves another, and the edges turn the second
  * towards the first. Turns, skids, stops and caught edges all come from that.
  *
- * The edge biting after the body, driving the edges inside a turn, the jump that fires at a lip
+ * The edge biting after the body, driving the edges inside a turn, the loaded jump driven through a lip
  * and the branches that drag are after Cold Smoke's (MIT, Copyright (c) 2026 Huisky; NOTICE.md),
  * written anew for this model.
  *
@@ -90,8 +90,18 @@ const DOWN_S = 1.5;
 const BITE_S = [0.06, 0.24] as const;
 /** How far past its trunk a tree's branches reach the rider. */
 const BOUGHS_M = 0.9;
-/** How long before a lip a held jump is let go, so the legs are straight as the snow falls away, seconds. */
-const LIP_S = 0.16;
+/** Seconds to straighten the legs. Begin just ahead of the lip. */
+const LEG_DRIVE_S = 0.14;
+const LIP_S = LEG_DRIVE_S + 0.02;
+
+/** Most of the crouch is available early. Holding a little longer finishes it. */
+export function jumpCharge(heldSeconds: number): number {
+  return 1 - (1 - clamp(heldSeconds / 0.65, 0, 1)) ** 2;
+}
+
+// Integral of 2 sin²(πt) on [0, 1]. Sample differences give the same push at any frame rate.
+const impulse = (t: number) => t - Math.sin(t * 2 * Math.PI) / (2 * Math.PI);
+
 /** How long pulling down inside a turn drives the edges before it brakes after all: about one turn, seconds. */
 const DRIVE_S = 1.1;
 
@@ -170,6 +180,7 @@ export class Riding {
   private spinRate = 0;
   private grabTime = 0;
   private airTime = 0;
+  private pop: { elapsed: number; duration: number; speed: number; x: number; y: number; z: number } | null = null;
   private railMetres = 0;
   private pivotWay = 1;
   private slideWay = 0;
@@ -232,12 +243,49 @@ export class Riding {
     this.backwards = this.grabbing = this.grabWasHeld = false;
     this.slideWay = 0;
     this.rail = null;
+    this.pop = null;
     this.events = [];
+  }
+
+  /** Release the legs. A tap is a quick hop, a deep crouch drives for longer. */
+  pushOff(charge: number): boolean {
+    if (this.pop || (!this.grounded && !this.rail) || this.down > 0) return false;
+    const amount = clamp(charge, 0, 1);
+    const speed = (1.5 + 1.8 * amount) * (this.gear === 'board' ? 1.2 : 1);
+    this.pop = { elapsed: 0, duration: LEG_DRIVE_S * (0.5 + amount * 0.5), speed, x: 0, y: 0, z: 0 };
+    return true;
+  }
+
+  get pushingOff(): boolean {
+    return this.pop !== null;
+  }
+
+  /** While the feet still follow the snow the body rises. Accumulate the push
+   * along the changing normal. Once over the lip there is nothing left to push on. */
+  private extend(dt: number): void {
+    const pop = this.pop!;
+    const before = pop.elapsed / pop.duration;
+    pop.elapsed = Math.min(pop.duration, pop.elapsed + dt);
+    const fraction = impulse(pop.elapsed / pop.duration) - impulse(before);
+    const { slopeX, slopeZ } = this.rail ? { slopeX: 0, slopeZ: 0 } : this.ground.slopeAt(this.pos.x, this.pos.z);
+    const pressure = this.rail ? 0 : clamp((this.load - 1.1) / 0.6, 0, 1);
+    const up = pop.speed * fraction * (1 + 0.3 * pressure) / Math.hypot(1, slopeX, slopeZ);
+    pop.x -= up * slopeX;
+    pop.y += up;
+    pop.z -= up * slopeZ;
+    if (pop.elapsed < pop.duration && (this.grounded || this.rail)) return;
+    if (this.rail) this.endRail();
+    else if (this.grounded) this.leaveSnow();
+    this.vx += pop.x;
+    this.vy += pop.y;
+    this.vz += pop.z;
+    this.pop = null;
   }
 
   /** Leaves the snow, or a rail, with a pop of `up` metres a second. */
   jump(up: number): void {
     if ((!this.grounded && !this.rail) || this.down > 0) return;
+    this.pop = null;
     const offRail = this.rail !== null;
     if (offRail) this.endRail();
     const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
@@ -275,7 +323,8 @@ export class Riding {
     if (this.rail) this.ridingRail(dt, input);
     else if (!this.grounded) this.inAir(dt, input, extras);
     else if (this.down > 0) this.lyingInSnow(dt);
-    else this.onSnow(dt, input, extras);
+    else this.onSnow(dt, this.pop ? { ...input, grab: false, tuck: false } : input, extras);
+    if (this.pop) this.extend(dt);
   }
 
   // ---- on the snow ----
@@ -656,6 +705,7 @@ export class Riding {
       this.events.push({ type: 'bump', cause });
       return;
     }
+    this.pop = null;
     this.down = DOWN_S;
     this.edge = this.slide = this.plough = this.push = this.pivot = this.catching = 0;
     this.bite = this.deep = this.turnHeld = 0;

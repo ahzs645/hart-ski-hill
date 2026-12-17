@@ -14,7 +14,7 @@ const LOOK_KEPT_S = 0.8;
 
 export interface ControlHandlers {
   onJumpDown: () => void;
-  onJumpUp: () => void;
+  onJumpUp: (cancelled: boolean) => void;
   /** The player moved between touch and keys. */
   onTouchChange: (touch: boolean) => void;
 }
@@ -64,10 +64,11 @@ export class RideControls {
         if (this.held.get(name) !== event.pointerId) return;
         this.held.delete(name);
         button.classList.remove('is-held');
-        if (name === 'jump') this.handlers.onJumpUp();
+        if (name === 'jump') this.handlers.onJumpUp(event.type !== 'pointerup');
       };
       button.addEventListener('pointerup', release);
       button.addEventListener('pointercancel', release);
+      button.addEventListener('lostpointercapture', release);
       button.addEventListener('contextmenu', (event) => event.preventDefault());
     });
     root.addEventListener('pointerdown', (event) => this.setTouch(event.pointerType === 'touch'), { capture: true });

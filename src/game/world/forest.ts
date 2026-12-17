@@ -12,7 +12,8 @@ import type { Hill } from '../../hill/loadHill';
 import type { LiftInfo, Vec2 } from '../../hill/types';
 import type { HillTree, Land } from '../../terrain/surroundings';
 import { ownTrees, type TreeModel } from './ownTrees';
-import { distanceToPath } from './village';
+import { cellKey, LineReach } from './lineReach';
+export { LineReach } from './lineReach';
 
 const SNOW = 'vec3(0.9, 0.93, 1.0)';
 const REFRESH_M = 18;
@@ -73,8 +74,6 @@ interface Stand {
   cells: Map<number, number[]>;
   thinned: Map<number, number[]>;
 }
-
-const cellKey = (cx: number, cz: number) => (cx + 32768) * 65536 + (cz + 32768);
 
 export class Forest {
   readonly group = new THREE.Group();
@@ -245,45 +244,6 @@ export class Forest {
 /** The models are of 9 m trees and look coarse at 25 m, so height above 8 m is drawn at half. */
 const drawnHeight = (heightM: number) => Math.min(heightM, 8 + (heightM - 8) * 0.5);
 
-/**
- * Whether a point lies within `reachM` of any of some lines, asking only the stretches near it: the
- * same answer as measuring to every line (`distanceToPath`), in time that does not grow with the hill.
- */
-export class LineReach {
-  private readonly cellM: number;
-  private readonly cells = new Map<number, [Vec2, Vec2][]>();
-
-  constructor(lines: readonly Vec2[][], private readonly reachM: number) {
-    this.cellM = Math.max(16, reachM * 2);
-    for (const line of lines) {
-      for (let i = 1; i < line.length; i++) {
-        const a = line[i - 1];
-        const b = line[i];
-        const c0 = Math.floor((Math.min(a.x, b.x) - reachM) / this.cellM);
-        const c1 = Math.floor((Math.max(a.x, b.x) + reachM) / this.cellM);
-        const r0 = Math.floor((Math.min(a.z, b.z) - reachM) / this.cellM);
-        const r1 = Math.floor((Math.max(a.z, b.z) + reachM) / this.cellM);
-        for (let c = c0; c <= c1; c++) {
-          for (let r = r0; r <= r1; r++) {
-            const key = cellKey(c, r);
-            const list = this.cells.get(key);
-            if (list) list.push([a, b]);
-            else this.cells.set(key, [[a, b]]);
-          }
-        }
-      }
-    }
-  }
-
-  /** True when (x, z) is no further than the reach from a line. */
-  near(x: number, z: number): boolean {
-    for (const [a, b] of this.cells.get(cellKey(Math.floor(x / this.cellM), Math.floor(z / this.cellM))) ?? []) {
-      if (distanceToPath(x, z, [a, b]) <= this.reachM) return true;
-    }
-    return false;
-  }
-}
-
 /** Trees are kept this far from a lift's line and its stations: a cabin hangs 3 m to the side of the line and is 2 m wide. */
 const LIFT_CLEAR_M = 5;
 /** Past each end of the line stand the wheel and the hut. */
@@ -315,8 +275,8 @@ export function clearTrees(hill: Hill): HillTree[] {
 }
 
 /** The trees clear of the runs and lifts, at the height they are drawn (and hit) on the ride. */
-export function standingTrees(hill: Hill): HillTree[] {
-  return clearTrees(hill).map((tree) => {
+export function standingTrees(hill: Hill, surveyed = clearTrees(hill)): HillTree[] {
+  return surveyed.map((tree) => {
     const heightM = drawnHeight(tree.heightM);
     return { ...tree, heightM, crownM: tree.crownM * Math.sqrt(heightM / tree.heightM) };
   });

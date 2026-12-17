@@ -162,7 +162,7 @@ async function main() {
       failedRequests.push(`${request.url()} — ${request.failure()?.errorText ?? 'failed'}`);
     });
 
-    await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 45_000 });
+    await page.goto(baseUrl + '?measure', { waitUntil: 'networkidle', timeout: 45_000 });
 
     // ---- Trail map mode ----
     console.log('\nTrail map');
@@ -335,8 +335,11 @@ async function main() {
     // Hold Space to wind up, release to jump, then grab in the air for a trick.
     await page.keyboard.down('Space');
     await page.waitForTimeout(500);
+    const ring = page.locator('.jump-charge');
+    check(await ring.isVisible() && Number(await ring.getAttribute('aria-valuenow')) > 50, 'Space fills the jump ring');
     await page.keyboard.up('Space');
     await page.waitForTimeout(120);
+    check(await ring.isHidden(), 'release clears the jump ring');
     const jumpToast = await page.locator('.ride-toast').innerText();
     check(/Jump|Big air/.test(jumpToast), `hold-to-wind jump fires (${jumpToast})`);
     await page.keyboard.down('ShiftLeft');
@@ -400,9 +403,16 @@ async function main() {
     const timerPaused = await page.locator('.hud-timer-value').textContent();
     await page.waitForTimeout(450);
     check((await page.locator('.hud-timer-value').textContent()) === timerPaused, 'pause freezes the ride timer');
+    const soundLevel = () => page.evaluate(() => window.hartRide.audio.master.gain.value);
+    check(await soundLevel() < 0.001, 'pause fades the ride to silence');
+    await page.keyboard.press('KeyU');
+    await page.keyboard.press('KeyU');
+    await page.waitForTimeout(100);
+    check(await soundLevel() < 0.001, 'unmuting during pause stays silent');
     await page.locator('.ride-pause [data-action="pause"]').click();
     await page.waitForTimeout(150);
     check(await page.locator('.ride-pause').isHidden(), 'resume closes the pause panel');
+    check(await soundLevel() > 0.1, 'resuming fades the ride back in');
 
     // Abilities, look back, lie down, HUD toggle, tuner, sound, replay and clip.
     await page.keyboard.press('KeyG');
@@ -576,6 +586,13 @@ async function main() {
       const box = await hand.locator(selector).boundingBox();
       return [box.x + box.width / 2, box.y + box.height / 2];
     };
+    // A system gesture can take a finger from a button. This must not count as a release.
+    await press(2, ...(await middle('[data-touch="jump"]')));
+    await hand.waitForTimeout(200);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+    fingers.clear();
+    await hand.waitForTimeout(220);
+    check(!/Jump|Big air/.test(await hand.locator('.ride-toast').innerText()), 'a cancelled touch does not jump');
     const thumbSpeed = async () => Number(await hand.locator('.hud-speed-value').innerText());
     await press(1, 90, 640);
     await press(1, 90, 585);
@@ -585,6 +602,8 @@ async function main() {
     // Both thumbs at once: the left one stays on the stick.
     await press(2, ...(await middle('[data-touch="jump"]')));
     await hand.waitForTimeout(500);
+    const charge = await hand.locator('[data-touch="jump"]').evaluate((button) => Number(button.style.getPropertyValue('--charge')));
+    check(charge > 0.5 && await hand.locator('.jump-charge').isHidden(), 'the Jump button itself shows the charge by touch');
     await lift(2);
     await hand.waitForTimeout(90);
     check(/Jump|Big air/.test(await hand.locator('.ride-toast').innerText()), 'holding and releasing Jump jumps');
