@@ -104,7 +104,13 @@ export class RideStage implements RideRenderer {
   private applyConditions(): void {
     const { atmosphere } = this;
     this.light.apply(atmosphere);
-    this.precipitation.set(atmosphere.weather, new THREE.Color().copy(atmosphere.skyLight).multiplyScalar(atmosphere.skyIntensity / 1.75));
+    this.renderer.toneMappingExposure = atmosphere.exposure;
+    this.spray.setLight(atmosphere.litShare);
+    // Flakes and drops catch what light there is: never darker than a dim grey, even by night.
+    this.precipitation.set(
+      atmosphere.weather,
+      new THREE.Color().copy(atmosphere.skyLight).multiplyScalar(Math.max(0.5, atmosphere.skyIntensity / 1.75)),
+    );
     const rim = this.ground.getObjectByName('rim') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | undefined;
     rim?.material.color.copy(atmosphere.haze).lerp(atmosphere.horizon, 0.5);
   }

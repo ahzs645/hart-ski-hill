@@ -32,6 +32,8 @@ describe('the ride’s light and air', () => {
     expect(own.uniforms.uHazeM.value).toBe(3000);
     expect(own.uniforms.uSunShow.value).toBe(1);
     expect(own.uniforms.uCloud.value).toBe(0);
+    expect(own.exposure).toBe(0.92);
+    expect(own.litShare).toBe(1);
   });
 
   it('puts the sun where it is asked, and changes only when the conditions do', () => {
@@ -43,12 +45,27 @@ describe('the ride’s light and air', () => {
     expect(atmosphere.set({ ...RIDE_CONDITIONS, sun: { azimuthDegrees: 180, elevationDegrees: 30 } })).toBe(false);
   });
 
-  it('is dark at night, with no sun, and soft under cloud', () => {
-    const night = at({ sun: { azimuthDegrees: 0, elevationDegrees: -30 } });
-    expect(night.sunIntensity).toBe(0);
-    expect(night.skyIntensity).toBeLessThan(0.3);
-    expect(night.uniforms.uSunShow.value).toBe(0);
-    expect(night.zenith.r + night.zenith.g + night.zenith.b).toBeLessThan(0.02);
+  it('is dark at night, lit by the moon from the moon’s place, and opens the exposure as an eye does', () => {
+    const moon = { azimuthDegrees: 180, elevationDegrees: 44, strength: 0.85 };
+    const moonless = at({ sun: { azimuthDegrees: 0, elevationDegrees: -30 }, moon: undefined });
+    expect(moonless.sunIntensity).toBe(0);
+    expect(moonless.uniforms.uSunShow.value).toBe(0);
+    expect(moonless.zenith.r + moonless.zenith.g + moonless.zenith.b).toBeLessThan(0.03);
+    const night = at({ sun: { azimuthDegrees: 0, elevationDegrees: -30 }, moon });
+    // The light comes from the south, 44° up, cool, and the moon shows.
+    expect(night.sunDir.z).toBeGreaterThan(0.6);
+    expect(night.sunDir.y).toBeCloseTo(Math.sin((44 * Math.PI) / 180), 9);
+    expect(night.sunIntensity).toBeGreaterThan(0.5);
+    expect(night.sunColor.b).toBeGreaterThan(night.sunColor.r);
+    expect(night.uniforms.uMoonShow.value).toBeCloseTo(0.85, 9);
+    expect(night.exposure).toBeGreaterThan(1.05);
+    // Under cloud: the moon dimmed and unseen, the sky darker.
+    const cloudy = at({ sun: { azimuthDegrees: 0, elevationDegrees: -30 }, moon, weather: 'overcast' });
+    expect(cloudy.sunIntensity).toBeLessThan(night.sunIntensity * 0.2);
+    expect(cloudy.uniforms.uMoonShow.value).toBe(0);
+    expect(cloudy.skyIntensity).toBeLessThan(night.skyIntensity);
+    // While the sun is up the moon lends nothing.
+    expect(at({ moon }).sunIntensity).toBe(5.2);
     const overcast = at({ weather: 'overcast' });
     expect(overcast.sunIntensity).toBeLessThan(0.5);
     expect(overcast.uniforms.uSunShow.value).toBe(0);

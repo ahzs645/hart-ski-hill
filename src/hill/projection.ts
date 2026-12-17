@@ -1,6 +1,6 @@
 /**
  * WGS84 <-> UTM projection and the local hill plane (metres east/south from the
- * terrain grid's north-west corner). Matches scripts/build-hart-data.mjs.
+ * terrain grid's north-west corner). Matches scripts/build-hill.mjs.
  */
 
 import type { LonLat, Vec2 } from './types';

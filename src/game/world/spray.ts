@@ -17,7 +17,7 @@ export class SnowSpray {
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uPixels: { value: 800 } },
+      uniforms: { uPixels: { value: 800 }, uLight: { value: 1 } },
       vertexShader: /* glsl */ `
         attribute vec2 aLook;
         uniform float uPixels;
@@ -33,15 +33,21 @@ export class SnowSpray {
         }`,
       fragmentShader: /* glsl */ `
         varying float vAlpha;
+        uniform float uLight;
         void main() {
           float r = length(gl_PointCoord - 0.5) * 2.0;
           float soft = pow(max(0.0, 1.0 - r), 1.6);
-          gl_FragColor = vec4(mix(vec3(0.62, 0.64, 0.86), vec3(1.5, 1.2, 1.0), 0.65 - 0.35 * gl_PointCoord.y), soft * vAlpha);
+          gl_FragColor = vec4(mix(vec3(0.62, 0.64, 0.86), vec3(1.5, 1.2, 1.0), 0.65 - 0.35 * gl_PointCoord.y) * uLight, soft * vAlpha);
         }`,
     });
     this.points = new THREE.Points(geometry, this.material);
     this.points.frustumCulled = false;
     this.points.name = 'spray';
+  }
+
+  /** How bright the puffs are, 1 by the ride's own daylight: they are lit, not glowing. */
+  setLight(light: number): void {
+    this.material.uniforms.uLight.value = light;
   }
 
   setViewport(heightPx: number, fovDeg: number): void {

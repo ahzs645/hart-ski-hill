@@ -39,10 +39,10 @@ The site uses a relative base (`./`) and resolves every hill file from `import.m
 
 ### 3D ride
 
-- **Real ground to the horizon**: the hill's 2 m terrain, joined without a step to a 16 m grid of the 5.7 km around it, with 24,023 trees, 675 houses and the roads in a 2.4 km square. Trees stand where the LiDAR surface found them; heights above 8 m are drawn at half, because the models look coarse when stretched.
+- **Real ground to the horizon**: the hill's 2 m terrain, joined without a step to a 16 m grid of the 5.7 km around it, with 31,587 trees, 675 houses and the roads in a 2.4 km square. Trees stand where NRCan's LiDAR surface shows their tops (`scripts/treetops.py`); heights above 8 m are drawn at half, because the models look coarse when stretched.
 - **Snow**: grooves that follow each run, powder beside them, and the marks the rider leaves. Runs are marked by poles in their difficulty colour.
 - **Light**: one low sun with live shadows near the rider and baked ones beyond, haze that takes the colour of the sky behind it, sun rays, glow, contact shading and a light colour grade. The sun's bearing is chosen for the look and is further north than a real ski-season sun.
-- **Light and weather on demand** (`RideConditions`, `world/atmosphere.ts`): a host can put the sun anywhere, below the horizon included, give the colour of the sun's and the sky's light, and choose clear, overcast, rain or snow, the cloud and the visibility. The sky dome, the haze, the lights and the long baked shadows (baked again for each sun) all follow; dusk and night are dark; overcast is soft, without hard shadows; snow and rain fall round the eye. A change takes effect at the next picture without starting anything again. The ride's own conditions (`RIDE_CONDITIONS`) are the look above, unchanged.
+- **Light and weather on demand** (`RideConditions`, `world/atmosphere.ts`): a host can put the sun anywhere, below the horizon included, give the colour of the sun's and the sky's light, and choose clear, overcast, rain or snow, the cloud and the visibility. The sky dome, the haze, the lights and the long baked shadows (baked again for each sun) all follow; dusk is dark; at night a moon (`RideConditions.moon`: its place and strength) takes over as the sun goes down, a dim cool light that casts the shadows (the long baked ones again for it), with the exposure opened a little as an eye adapts, so the snow reads a soft blue-grey against dark trees and the run stays rideable; cloud hides and dims it. Overcast is soft, without hard shadows; snow and rain fall round the eye, still visible by night. A change takes effect at the next picture without starting anything again. The ride's own conditions (`RIDE_CONDITIONS`) are the look above, unchanged.
 - **Rider**: a jointed figure on a snowboard, or on skis (`Z`, remembered between visits), that carves, slides, ploughs, pushes, spins, grabs, rides backwards and falls.
 - **Slower machines**: when frames take over 22 ms, the ride lowers its sharpness, then turns contact shading off. Touch devices start with smaller shadows and textures.
 - **Board and skis ride differently** (`riding.ts`). The gear points one way and the rider moves another, and the edges turn the second towards the first. A board slides sideways to a stop, on its heels or on its toes when steered right; it is slower from edge to edge, can catch an edge, and pushes along the flat with one foot. Skis snowplough, or stop sideways when steered at speed; they turn tighter and push harder, with both poles. `Shift` on the snow turns either one backwards (switch).
@@ -116,8 +116,11 @@ src/
                            baked shadows, the trees (ownTrees.ts), and the image finishing (post.ts)
     audio.ts               wind, snow and cues made with Web Audio; music if there is any
 scripts/
-  build-hart-data.mjs      rebuilds public/hills/hart-highlands from OSM + LiDARBC DEM extracts
+  hills/<id>.json          one hill's config: everything about it the scripts need (below)
+  fetch_sources.py         fetches a hill's OSM and DEM extracts, as its config says, to a folder of your choice
+  build-hill.mjs           builds public/hills/<id> from a config and the OSM + DEM extracts
   build_surroundings.py    adds the surrounding ground, trees, houses and roads to the package
+  treetops.py              the one tree detector, which PGMaps also uses for its map's trees
   smoke.mjs                Playwright smoke test of dist/ writing screenshots to artifacts/
 public/hills/hart-highlands/
   hill.json                hill metadata, terrain info, stats, attribution
@@ -129,7 +132,7 @@ public/hills/hart-highlands/
   buildings.geojson        surrounding building footprints (optional layer)
   roads.geojson            surrounding road/track lines (optional layer)
   surroundings.bin         360 × 360 cells at 16 m: ground, tree cover, tree height
-  trees.bin                24,023 trees: position, height, crown
+  trees.bin                31,587 trees: position, height, crown
   neighbourhood.json       houses and roads in the 2.4 km square
 ```
 
@@ -140,7 +143,7 @@ public/hills/hart-highlands/
 - `src/index.ts`: `loadHill(url)`, `SkiRouter`, `SkiMapView`, `hillPlaces`, `standingTrees` and the colours the map is drawn in. Import `src/map.css` with it.
 - `src/game/rideView.ts` and `src/ride.css`: the ride. Apart, because it brings three.js.
 - The ride is drawn through `RideRenderer` (`src/game/rideRenderer.ts`): the rider's pose, the camera, the marks in the snow and the spray, as numbers. `world/rideStage.ts` is the three.js one and the default (`createRideStage`, also exported, so a renderer of its own can fall back to it in place). Another app can pass its own as `new RideView(mount, hill, callbacks, { renderer })`, to draw the ride with an engine it already has; physics, controls, scoring, the minimap and the buttons stay the ride's. `RIDE_SUN` and `RIDE_LENS` are the ride's light and lens, so another picture can match them.
-- The light and weather: `new RideView(…, { conditions })` to start under, `ride.setConditions(conditions)` to change them as it runs; each renderer has `setConditions`. Sun bearing (from the hill grid's north) and height, the sun's and sky's colours (linear), weather, cloud and visibility (`RideConditions`).
+- The light and weather: `new RideView(…, { conditions })` to start under, `ride.setConditions(conditions)` to change them as it runs; each renderer has `setConditions`. Sun bearing (from the hill grid's north) and height, the sun's and sky's colours (linear), weather, cloud, visibility and the moon (`RideConditions`).
 - What such an engine needs of the ride's own things comes from `src/game/rideParts.ts` (exported from `rideView.ts`), read out of the same builders the three.js picture uses, with no WebGL context: `rideScenery(hill, world)` (houses, lifts and their cables, marker poles, bunting, park rails and the shaped snow of jumps and moguls, as `PlainMesh`es in the hill's frame: world matrices applied, instanced meshes kept as one mesh and their matrices, one mesh for each instance colour, material colours baked into linear vertex colours, two-sided materials as both sides, lines as thin solids), `routeMesh(line)`, `RiderFigure` (the rider's parts once, then one matrix for each part for each pose, all zeros for a part not shown or a hidden rider; the wingsuit's cloth last, declared `reshaped`, with its vertices for each pose from `shapes()`), `SprayPuffs` (the spray's movement, which the three.js spray also uses; `live()` gives x, y, z, size and opacity for each puff in the air) and `clearTrees(hill)` (the trees clear of the runs and lifts at the height they were found; the ride draws them at `standingTrees`' height). PGMaps draws the ride with SmartImposter this way (its `docs/engine-live-scenes.md`).
 - The ride's buttons and panels take their look from `--ride-*` names set on any element around it: `--ride-surface`, `-text`, `-soft`, `-edge`, `-well`, `-accent`, `-shadow`, `-round`, `-corner`, `-font`, and `--ride-panel-*` for the pause panel. `src/ride.css` lists them with this app's own values.
 
@@ -180,13 +183,54 @@ Terrain heights are decoded as `baseElevation + int16 / 10` with a 2D array of `
 
 ### Adding a hill
 
-1. Generate or provide the files above under `public/hills/<id>/`.
+1. Write its config and build its package (_Building a hill package_, below), or provide the files above under `public/hills/<id>/`.
 2. Add an option/entry point that calls `loadHill` with the addresses of its files (`src/main.ts` loads `hart-highlands`).
-3. Add attribution entries in `hill.json` for every data source used.
+3. Every data source used has an attribution entry in `hill.json`; a config lists its own.
+
+## Building a hill package
+
+Everything that belongs to one hill is in its config, `scripts/hills/<id>.json`; the scripts hold nothing about any hill. Hart's is `scripts/hills/hart-highlands.json`. A config has:
+
+| Key | What it says |
+| --- | --- |
+| `id`, `out` | The package's id and its folder, e.g. `public/hills/<id>` |
+| `name`, `shortName`, `region`, `operator`, `website`, `wikidata` | The hill's names and facts for `hill.json`. `name`, `operator`, `website` and `wikidata` may be left out, and are then the boundary way's OpenStreetMap tags |
+| `osm.boundaryWay` | The OpenStreetMap way that is the hill's boundary (`landuse=winter_sports`); the terrain grid is cut around it |
+| `osm.bbox` | `{west, south, east, north}` of the OpenStreetMap extract; `osm.source` describes it in `hill.json` |
+| `projection` | `{utmZone, northern}`: the UTM zone the DEM is in and the hill is laid out in |
+| `dem` | `resolutionM`, the `tiles` (URLs of bare-earth GeoTIFFs in that zone) and the `bbox` to mosaic them over, and `source`, which describes them in `hill.json` |
+| `terrain` | `pixelM` (the grid's spacing, a whole number of DEM cells) and `marginM` (ground kept past the boundary) |
+| `surroundings` | `spanM` and `cellM` of the land around (a square centred on the hill), and `canopyCellM`, how finely its cover is measured |
+| `trees` | `spanM` of the square in which every tree is placed, at most 3,276 m (a tree's place is a Uint16 in 1/20 m) |
+| `attribution` | The entries for `hill.json` of the OSM and DEM sources. HRDEM's is added by `build_surroundings.py`, which reads it |
+| `skimap` | Optional: a ski map image's `image`, `attribution`, `bounds` and `note`, written into `hill.json` only when the image is in the package folder. Name one only with a licence for it |
+
+To build a hill, with the extracts kept outside the repository:
+
+```bash
+uv run scripts/fetch_sources.py <id> --dir /path/to/extracts       # osm.json and dem.tif, from the config
+npm run data:hill -- <id> --osm /path/to/extracts/osm.json --dem /path/to/extracts/dem.tif
+uv run scripts/build_surroundings.py <id> --osm /path/to/extracts/osm.json
+```
+
+`build-hill.mjs` writes `hill.json` from scratch and the terrain and GeoJSON files; `build_surroundings.py` then adds `surroundings.bin`, `trees.bin` and `neighbourhood.json` from NRCan's HRDEM, read over HTTP, and their entries and attribution in `hill.json`. `--out <dir>` on both writes elsewhere. `HILL_OSM` and `HILL_DEM` may stand for `--osm` and `--dem`. The DEM's own keys must name the config's UTM zone (NAD83, NAD83(CSRS) or WGS 84); a DEM in another zone is refused.
+
+The trees are found by `scripts/treetops.py`: the tops of NRCan's HRDEM canopy (1 m surface minus 1 m ground), found in the survey's own cells rather than warped first, 3 m and taller, with a search radius that grows with the tree and flat roofs left out; their crowns are a rule of height, not surveyed. PGMaps (`scripts/ski-hills/build_forest.py` there) imports the same file: its map of a hill with a package draws this package's `trees.bin`, and for any other hill finds its trees with the same rules, so the map and the ride agree about where the trees are.
+
+### A large hill
+
+Hart is small (a 598 × 554 m grid). These scripts take a large hill's config, but its package would not yet be one the ride can use. Revelstoke, for instance, would still need:
+
+- **Terrain in pieces.** One `terrain.bin` at 2 m over Revelstoke's boundary (about 5.4 × 4.6 km) is some 6.5 million heights (13 MB), and the ride makes a vertex of every one (`world/ground.ts`). It would need the grid in tiles, or levels of detail, in the format and in the ride; `build-hill.mjs` warns past 4 million cells. Int16 decimetres hold 3,276 m of relief, enough for any hill in Canada.
+- **Land around it sized to it.** `surroundings.spanM` is a square centred on the hill; it must be larger than the hill itself, and `surroundings.bin` grows with its square.
+- **A tree format and a cap.** `trees.bin` places a tree in a Uint16 of 1/20 m, so its square is at most 3,276 m across; a large hill's trees need a coarser unit or tiles. PGMaps finds about 270,000 trees in the box 900 m past Revelstoke's boundary, even in 2 m cells; the ride would need a cap or levels of detail, as the map has (48,000 a file, in an order where any first part is an even forest).
+- **A DEM to cover it.** A 1 m DEM over the whole hill is read into memory at once; the `dem.tiles` for it must be found (LiDARBC's index, for British Columbia), and where there is no LiDARBC a DEM made from HRDEM's ground, which this does not do yet.
+- **An OpenStreetMap extract past the API's limit.** The API's map call stops at 50,000 nodes; a large box needs Overpass.
+- **Its own tests.** `hartRide.test.ts` rides every Hart run; a new hill needs the same.
 
 ## Hart Highlands data and provenance
 
-The committed Hart Highlands package in `public/hills/hart-highlands/` was generated by `scripts/build-hart-data.mjs` from the first two sources below, and `scripts/build_surroundings.py` added the land around it:
+The committed Hart Highlands package in `public/hills/hart-highlands/` was built from `scripts/hills/hart-highlands.json` by `scripts/build-hill.mjs` from the first two sources below, and `scripts/build_surroundings.py` added the land around it:
 
 | Source | What it provides | Licence |
 | --- | --- | --- |
@@ -196,17 +240,15 @@ The committed Hart Highlands package in `public/hills/hart-highlands/` was gener
 
 Hill summary: 8.3 ha / 20.5 acres, summit 760.6 m, base 711.1 m, 49.6 m vertical drop, 12 runs (6 easy, 5 intermediate, 1 advanced; 2.03 km of piste, longest 304 m), 3 drag lifts (407 m total), plus 116 surrounding OSM building footprints and 28 road segments clipped to the terrain grid. Only one run has a published name in OSM ("Terrain Park"); unnamed runs and lifts are labelled by difficulty/type with an ordinal (e.g. "Easy run 6", "Drag lift 2"). Terrain grid: 300 × 278 cells at 2 m (598 m × 554 m), WGS 84 / UTM zone 10N.
 
-Raw extracts are not committed; the build script takes local paths:
+Raw extracts are not committed; the scripts take local paths (_Building a hill package_):
 
 ```bash
-node scripts/build-hart-data.mjs \
-  --osm /path/to/osm.json \
-  --dem /path/to/dem24.tif \
-  --out public/hills/hart-highlands
-uv run scripts/build_surroundings.py --osm /path/to/osm.json   # after it: hill.json is rewritten above
+uv run scripts/fetch_sources.py hart-highlands --dir /path/to/extracts
+npm run data:hill -- hart-highlands --osm /path/to/extracts/osm.json --dem /path/to/extracts/dem.tif
+uv run scripts/build_surroundings.py hart-highlands --osm /path/to/extracts/osm.json
 ```
 
-`--osm` expects an Overpass-style JSON extract with nodes and ways for the hill; `--dem` expects a 1 m bare-earth GeoTIFF in UTM zone 10N (EPSG:26910), as produced by LiDARBC. `HART_OSM`, `HART_DEM` and `--out` are optional alternatives (see the script header). The script requires the `geotiff` package (already a devDependency).
+The OpenStreetMap extract is the API's map call for the config's box; the DEM is the four LiDARBC 2024 1 m tiles mosaicked over its `dem.bbox`, in NAD83(CSRS) / UTM zone 10N. Rebuilt this way, every file of the package is the same, byte for byte, as the one committed. The Node script needs the `geotiff` package (already a devDependency); the Python ones say what they need in their headers, for `uv run`.
 
 Attribution for every source is embedded in `hill.json` and rendered in the app's Sources panel.
 

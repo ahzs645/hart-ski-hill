@@ -18,6 +18,7 @@ export function createSky(radius: number, atmosphere = new Atmosphere()): THREE.
       uSunShow: atmosphere.uniforms.uSunShow,
       uCloud: atmosphere.uniforms.uCloud,
       uDay: atmosphere.uniforms.uDay,
+      uMoonShow: atmosphere.uniforms.uMoonShow,
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -27,7 +28,7 @@ export function createSky(radius: number, atmosphere = new Atmosphere()): THREE.
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 uSun, uZenith, uMid, uHorizon, uHaze;
-      uniform float uSunShow, uCloud, uDay;
+      uniform float uSunShow, uCloud, uDay, uMoonShow;
       varying vec3 vDir;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) {
@@ -52,6 +53,8 @@ export function createSky(radius: number, atmosphere = new Atmosphere()): THREE.
         c = mix(c, mix(vec3(0.95, 0.72, 0.74), vec3(1.25, 0.95, 0.72), side * side) * uDay, cloud * 0.4 * (1.0 - uCloud));
         c += vec3(1.0, 0.62, 0.34) * (pow(sun, 10.0) * 0.28 + pow(sun, 70.0) * 0.55) * uSunShow;
         c += vec3(1.0, 0.86, 0.62) * (pow(sun, 900.0) * 3.0 + smoothstep(0.99965, 0.9999, sun) * 14.0) * uSunShow;
+        // By night uSun is the moon's place: a pale disc and a faint glow round it.
+        c += vec3(0.7, 0.78, 1.0) * (pow(sun, 40.0) * 0.08 + pow(sun, 400.0) * 0.3 + smoothstep(0.99985, 0.99995, sun) * 2.2) * uMoonShow;
         gl_FragColor = vec4(c, 1.0);
       }`,
   });

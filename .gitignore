@@ -4,6 +4,7 @@ artifacts
 sources
 .DS_Store
 *.log
+__pycache__
 
 # Your own music and ski map images: never commit one without a licence for it.
 public/music

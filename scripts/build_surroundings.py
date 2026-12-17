@@ -5,9 +5,12 @@
 # ///
 """Adds the land, trees, houses and roads around a hill to its package.
 
-Run it after build-hart-data.mjs, which writes hill.json from scratch:
+Run it after build-hill.mjs, which writes hill.json from scratch, with the same hill and extract:
 
-    uv run scripts/build_surroundings.py --osm ~/Downloads/hart-ski-hill/osm.json
+    uv run scripts/build_surroundings.py <hill> --osm /path/to/osm.json [--out <dir>]
+
+<hill> is a config's id (scripts/hills/<id>.json) or a config's path; its `surroundings` and `trees`
+say how far the land and the single trees reach, and `out` where the package is.
 
 Sources, both public:
   * Natural Resources Canada HRDEM mosaic, 1 m ground (DTM) and surface (DSM),
@@ -25,23 +28,22 @@ Writes next to hill.json:
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import rasterio
 from rasterio.enums import Resampling
-from rasterio.features import rasterize
-from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform as warp_transform
 from rasterio.windows import from_bounds
-from scipy import ndimage
+from shapely import contains_xy, unary_union
 from shapely.geometry import Polygon
 
-HRDEM = "/vsicurl/https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-1m/2_4-mosaic-1m-{}.tif"
-SPAN_M, CELL_M = 5760, 16  # the whole view
-TREE_SPAN_M = 2400  # the part where each tree is placed
-MIN_TREE_M = 3.0
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from treetops import HRDEM, HRDEM_ATTRIBUTION, TREE_RECORD, trees_in  # noqa: E402
+
+HERE = Path(__file__).resolve().parent.parent
 
 ROAD_WIDTH_M = {"trunk": 12, "primary": 11, "secondary": 9, "tertiary": 8, "residential": 7,
                 "unclassified": 7, "service": 4, "track": 3.5}
@@ -56,16 +58,32 @@ def read(kind, crs, west, north, span, size):
     return band.filled(0).astype("float32")
 
 
+def config_of(hill):
+    path = Path(hill) if hill.endswith(".json") else HERE / "scripts/hills" / f"{hill}.json"
+    return json.loads(path.read_text())
+
+
 def main():
-    here = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser()
+    ap.add_argument("hill", help="a config's id (scripts/hills/<id>.json) or a config's path")
     ap.add_argument("--osm", required=True, type=Path)
-    ap.add_argument("--hill", type=Path, default=here / "public/hills/hart-highlands")
+    ap.add_argument("--out", type=Path, help="the package folder; default the config's out")
     args = ap.parse_args()
+    config = config_of(args.hill)
+    args.hill = args.out or HERE / config["out"]
+    SPAN_M, CELL_M = config["surroundings"]["spanM"], config["surroundings"]["cellM"]  # the whole view
+    fine = config["surroundings"]["canopyCellM"]  # canopy is measured this fine, then averaged
+    TREE_SPAN_M = config["trees"]["spanM"]  # the part where each tree is placed
+    if SPAN_M % CELL_M or CELL_M % fine:
+        raise SystemExit("surroundings.spanM must be whole cells, and cellM whole canopy cells")
+    if TREE_SPAN_M * 20 > 65535:
+        raise SystemExit("trees.bin places a tree in 1/20 m as a Uint16: trees.spanM can be at most 3276 m")
     meta_path = args.hill / "hill.json"
     meta = json.loads(meta_path.read_text())
     terrain = meta["terrain"]
     utm = terrain["utm"]
+    if not utm["northern"]:
+        raise SystemExit("HRDEM covers Canada: a hill south of the equator needs another source")
     crs = f"EPSG:{26900 + utm['zone']}"
     width = (terrain["width"] - 1) * terrain["pixelSize"]
     depth = (terrain["height"] - 1) * terrain["pixelSize"]
@@ -74,7 +92,6 @@ def main():
     # ---- the whole view, cells centred on the grid points ----
     n = SPAN_M // CELL_M
     x0, z0 = mid_x - SPAN_M / 2, mid_z - SPAN_M / 2
-    fine = 4  # canopy is measured at 4 m, then averaged
     west, north = utm["west"] + x0 - CELL_M / 2, utm["north"] - z0 + CELL_M / 2
     ground = read("dtm", crs, west, north, SPAN_M, n)
     g4 = read("dtm", crs, west, north, SPAN_M, SPAN_M // fine)
@@ -126,29 +143,16 @@ def main():
             if pts and inside(pts):
                 roads.append({"width": ROAD_WIDTH_M[tags["highway"]], "points": pts})
 
-    # ---- single trees: the tops in the 1 m canopy ----
+    # ---- single trees: the tops the one detector finds (treetops.py), clear of the houses ----
     t_west, t_north = utm["west"] + tx0, utm["north"] - tz0
-    canopy = read("dsm", crs, t_west, t_north, TREE_SPAN_M, TREE_SPAN_M)
-    canopy -= read("dtm", crs, t_west, t_north, TREE_SPAN_M, TREE_SPAN_M)
-    canopy = np.clip(canopy, 0, 45)
-    grid = from_origin(tx0, -tz0, 1, 1)
-    shapes = [Polygon([(x, -z) for x, z in b]).buffer(2.5) for b in buildings]
-    roofs = rasterize(shapes, canopy.shape, transform=grid, default_value=1).astype(bool) if shapes else np.zeros(canopy.shape, bool)
-    smooth = ndimage.gaussian_filter(canopy, 0.8)
-    peaks = np.zeros(canopy.shape, bool)
-    for low, high, radius in ((MIN_TREE_M, 8, 1), (8, 16, 2), (16, 99, 3)):
-        yy, xx = np.ogrid[-radius:radius + 1, -radius:radius + 1]
-        top = ndimage.maximum_filter(smooth, footprint=xx * xx + yy * yy <= radius * radius + 1)
-        peaks |= (smooth == top) & (canopy >= low) & (canopy < high)
-    # A roof OpenStreetMap does not map is flat; a crown is not.
-    mean = ndimage.uniform_filter(canopy, 5)
-    rough = np.sqrt(np.maximum(0, ndimage.uniform_filter(canopy ** 2, 5) - mean ** 2))
-    flat = (rough < 0.6) & (canopy < 12)
-    rows, cols = np.nonzero(peaks & ~roofs & ~flat)
-    heights = canopy[rows, cols]
-    x, z = cols + 0.5, rows + 0.5
-    crown = np.clip(0.6 + 0.11 * heights, 0.8, 3.6)
-    rec = np.zeros(len(rows), dtype=[("x", "<u2"), ("z", "<u2"), ("h", "u1"), ("r", "u1")])
+    east, north, heights, crown, missing = trees_in(crs, t_west, t_north - TREE_SPAN_M, t_west + TREE_SPAN_M, t_north)
+    if missing:
+        print(f"{missing:.1%} of the tree area has no LiDAR, and so no trees")
+    x, z = east - t_west, t_north - north
+    roofs = unary_union([Polygon([(x, -z) for x, z in b]).buffer(2.5) for b in buildings])
+    keep = ~contains_xy(roofs, x + tx0, -(z + tz0)) if buildings else np.ones(len(x), bool)
+    x, z, heights, crown = x[keep], z[keep], heights[keep], crown[keep]
+    rec = np.zeros(len(x), dtype=TREE_RECORD)
     rec["x"], rec["z"] = np.round(x * 20), np.round(z * 20)
     rec["h"], rec["r"] = np.round(np.minimum(heights, 50) * 5), np.round(crown * 10)
 
@@ -162,13 +166,7 @@ def main():
     meta["surroundings"] = {"file": "surroundings.bin", "grid": n, "cellM": CELL_M, "x": x0, "z": z0}
     meta["trees"] = {"file": "trees.bin", "count": len(rec), "x": tx0, "z": tz0, "spanM": TREE_SPAN_M}
     meta["neighbourhood"] = {"file": "neighbourhood.json"}
-    meta["attribution"] = [a for a in meta["attribution"] if a["id"] != "hrdem"] + [{
-        "id": "hrdem",
-        "name": "Natural Resources Canada HRDEM mosaic",
-        "data": "Surrounding ground, and trees found in the 1 m surface minus ground",
-        "licence": "Open Government Licence - Canada",
-        "url": "https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b",
-    }]
+    meta["attribution"] = [a for a in meta["attribution"] if a["id"] != "hrdem"] + [HRDEM_ATTRIBUTION]
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     print(f"{len(rec)} trees (median {np.median(heights):.1f} m), {len(buildings)} buildings, {len(roads)} roads, "
           f"cover {cover.mean():.0%}, ground {ground.min():.0f}-{ground.max():.0f} m")

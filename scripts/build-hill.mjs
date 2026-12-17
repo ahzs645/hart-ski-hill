@@ -1,18 +1,20 @@
 #!/usr/bin/env node
-// Builds the self-contained Hart Highlands hill package under public/hills/hart-highlands
-// from public sources:
+// Builds a hill package (README, "Hill package format") from the hill's config and two local
+// extracts. Everything that belongs to one hill is in its config, scripts/hills/<id>.json
+// (README, "Building a hill package"); nothing about a hill is in this file.
 //
-//   --osm <file>  OpenStreetMap JSON (Overpass-style {elements:[...]}) for the hill area
-//   --dem <file>  LiDARBC 1 m bare-earth DEM GeoTIFF (UTM zone 10N, EPSG:26910)
+//   <hill>        a config's id (scripts/hills/<id>.json) or the path of a config file
+//   --osm <file>  OpenStreetMap JSON ({elements:[...]}, as the API's map call or Overpass give it)
+//                 for the config's osm.bbox; default sources/<id>/osm.json, or HILL_OSM
+//   --dem <file>  bare-earth DEM GeoTIFF in the config's UTM zone, at its dem.resolutionM
+//                 (scripts/fetch_dem.py makes it from dem.tiles); default sources/<id>/dem.tif, or HILL_DEM
+//   --out <dir>   default the config's out folder
 //
 // Usage:
-//   node scripts/build-hart-data.mjs \
-//     --osm sources/hart/osm.json \
-//     --dem sources/hart/dem24.tif \
-//     --out public/hills/hart-highlands
+//   node scripts/build-hill.mjs hart-highlands --osm /path/to/osm.json --dem /path/to/dem.tif
 //
 // The raw sources stay out of git (sources/ is ignored); the derived package is committed
-// with attribution to OpenStreetMap contributors (ODbL 1.0) and LiDARBC (OGL-BC).
+// with the attribution the config lists. scripts/build_surroundings.py runs after it.
 
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -35,10 +37,25 @@ function parseArgs(argv) {
   return out;
 }
 
-// ---- Web Mercator? No: UTM zone 10N (WGS84) so lon/lat matches the LiDARBC DEM ----
+// ---- the hill's config ----
 
-const UTM_ZONE = 10;
-const UTM_CENTRAL_MERIDIAN = -123; // zone 10
+const args = parseArgs(process.argv.slice(2));
+const hillArg = process.argv.slice(2).find((a, i, all) => !a.startsWith('--') && !(all[i - 1] ?? '').startsWith('--'));
+if (!hillArg) throw new Error('Name a hill: node scripts/build-hill.mjs <id or config.json> --osm … --dem …');
+const configPath = hillArg.endsWith('.json')
+  ? path.resolve(hillArg)
+  : path.join(REPO_ROOT, 'scripts/hills', `${hillArg}.json`);
+const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+for (const key of ['id', 'out', 'osm', 'projection', 'dem', 'terrain', 'attribution']) {
+  if (config[key] == null) throw new Error(`${configPath} has no ${key}`);
+}
+
+// ---- UTM in the config's zone (WGS 84 ellipsoid; NAD83 differs from it by under 2 m) ----
+
+const UTM_ZONE = config.projection.utmZone;
+const UTM_NORTHERN = config.projection.northern !== false;
+const UTM_CENTRAL_MERIDIAN = UTM_ZONE * 6 - 183;
+const FALSE_NORTHING = UTM_NORTHERN ? 0 : 10000000;
 const WGS84_A = 6378137;
 const WGS84_F = 1 / 298.257223563;
 const WGS84_K0 = 0.9996;
@@ -70,13 +87,14 @@ function lonLatToUtm(lon, lat) {
       N * Math.tan(phi) *
         (A ** 2 / 2 +
           ((5 - T + 9 * C + 4 * C ** 2) * A ** 4) / 24 +
-          ((61 - 58 * T + T ** 2 + 600 * C - 330 * WGS84_EP2) * A ** 6) / 720));
+          ((61 - 58 * T + T ** 2 + 600 * C - 330 * WGS84_EP2) * A ** 6) / 720)) +
+    FALSE_NORTHING;
   return [x, y];
 }
 
 function utmToLonLat(easting, northing) {
   const x = easting - 500000;
-  const y = northing;
+  const y = northing - FALSE_NORTHING;
   const M = y / WGS84_K0;
   const e2 = WGS84_E2;
   const mu = M / (WGS84_A * (1 - e2 / 4 - (3 * e2 ** 2) / 64 - (5 * e2 ** 3) / 256));
@@ -111,6 +129,17 @@ function utmToLonLat(easting, northing) {
 }
 
 // ---- helpers ----
+
+/** The UTM zone a GeoTIFF's keys name (NAD83, NAD83(CSRS) or WGS 84, north), or null. */
+function utmZoneOf(keys) {
+  const code = keys?.ProjectedCSTypeGeoKey;
+  if (code >= 26901 && code <= 26923) return code - 26900;
+  if (code >= 32601 && code <= 32660) return code - 32600;
+  const csrs = { 3154: 7, 3155: 8, 3156: 9, 3157: 10, 2955: 11, 2956: 12, 2957: 13, 3158: 14, 3159: 15, 3160: 16, 2958: 17, 2959: 18, 2960: 19, 2961: 20, 2962: 21, 3761: 22 };
+  if (csrs[code]) return csrs[code];
+  const named = /UTM zone (\d+)N/i.exec(keys?.GTCitationGeoKey ?? keys?.PCSCitationGeoKey ?? '');
+  return named ? Number(named[1]) : null;
+}
 
 const round = (v, digits) => {
   const p = 10 ** digits;
@@ -157,10 +186,9 @@ function closeRing(coords) {
 
 // ---- main ----
 
-const args = parseArgs(process.argv.slice(2));
-const osmPath = path.resolve(args.osm ?? process.env.HART_OSM ?? path.join(REPO_ROOT, 'sources/hart/osm.json'));
-const demPath = path.resolve(args.dem ?? process.env.HART_DEM ?? path.join(REPO_ROOT, 'sources/hart/dem24.tif'));
-const outDir = path.resolve(args.out ?? path.join(REPO_ROOT, 'public/hills/hart-highlands'));
+const osmPath = path.resolve(args.osm ?? process.env.HILL_OSM ?? path.join(REPO_ROOT, 'sources', config.id, 'osm.json'));
+const demPath = path.resolve(args.dem ?? process.env.HILL_DEM ?? path.join(REPO_ROOT, 'sources', config.id, 'dem.tif'));
+const outDir = path.resolve(typeof args.out === 'string' ? args.out : path.join(REPO_ROOT, config.out));
 
 const osm = JSON.parse(await fs.readFile(osmPath, 'utf8'));
 const nodes = new Map();
@@ -172,8 +200,8 @@ for (const el of osm.elements) {
 const ways = osm.elements.filter((el) => el.type === 'way' && Array.isArray(el.nodes));
 const wayCoords = (way) => way.nodes.filter((id) => nodes.has(id)).map((id) => nodes.get(id));
 
-const hillWay = ways.find((w) => w.tags?.landuse === 'winter_sports');
-if (!hillWay) throw new Error('No landuse=winter_sports boundary in OSM extract');
+const hillWay = ways.find((w) => w.id === config.osm.boundaryWay);
+if (!hillWay) throw new Error(`The OSM extract has no way ${config.osm.boundaryWay}, the hill's boundary in its config`);
 const hillRing = closeRing(wayCoords(hillWay));
 const hillUtm = hillRing.map(([lon, lat]) => lonLatToUtm(lon, lat));
 const hillXs = hillUtm.map((p) => p[0]);
@@ -189,15 +217,19 @@ const [band] = await image.readRasters({ samples: [0] });
 const tie = (await image.getTiePoints())[0];
 const demOx = tie.x; // easting of upper-left edge (pixel center at +0.5)
 const demOy = tie.y; // northing of upper-left edge
-const demResX = image.getResolution()[0]; // 1 m
+const demResX = image.getResolution()[0];
 const demResY = Math.abs(image.getResolution()[1]);
-if (Math.abs(demResX - 1) > 1e-6 || Math.abs(demResY - 1) > 1e-6) {
-  throw new Error(`Expected 1 m DEM, got ${demResX} x ${demResY}`);
+const DEM_RES = config.dem.resolutionM;
+if (Math.abs(demResX - DEM_RES) > 1e-6 || Math.abs(demResY - DEM_RES) > 1e-6) {
+  throw new Error(`Expected a ${DEM_RES} m DEM, got ${demResX} x ${demResY}`);
 }
+const demZone = utmZoneOf(image.getGeoKeys());
+if (demZone !== null && demZone !== UTM_ZONE) throw new Error(`The DEM is in UTM zone ${demZone}, the config says ${UTM_ZONE}`);
+if (demZone === null) console.warn('Could not read the DEM\'s UTM zone; taking the config\'s on trust');
 
 function bilinearDem(x, y) {
-  const fc = Math.min(demW - 1, Math.max(0, x - demOx - 0.5));
-  const fr = Math.min(demH - 1, Math.max(0, demOy - y - 0.5));
+  const fc = Math.min(demW - 1, Math.max(0, (x - demOx) / DEM_RES - 0.5));
+  const fr = Math.min(demH - 1, Math.max(0, (demOy - y) / DEM_RES - 0.5));
   const c0 = Math.floor(fc);
   const r0 = Math.floor(fr);
   const c1 = Math.min(demW - 1, c0 + 1);
@@ -216,26 +248,31 @@ function elevationAtUtm(x, y) {
   return v > -100 ? v : NaN;
 }
 
-// Crop around the hill boundary with margin, downsample 1 m -> 2 m.
-const MARGIN_M = 60;
-const PIXEL_M = 2;
-const c0 = Math.max(0, Math.round(Math.min(...hillXs) - MARGIN_M - demOx - 0.5));
-const r0 = Math.max(0, Math.round(demOy - (Math.max(...hillYs) + MARGIN_M) - 0.5));
-const cLast = Math.min(demW - 1, Math.round(Math.max(...hillXs) + MARGIN_M - demOx - 0.5));
-const rLast = Math.min(demH - 1, Math.round(demOy - (Math.min(...hillYs) - MARGIN_M) - 0.5));
-const width = Math.floor((cLast - c0) / PIXEL_M) + 1;
-const height = Math.floor((rLast - r0) / PIXEL_M) + 1;
-const westEasting = demOx + c0 + 0.5;
-const northNorthing = demOy - r0 - 0.5;
+// Crop around the hill boundary with margin, taking every STEP-th DEM sample.
+const MARGIN_M = config.terrain.marginM;
+const PIXEL_M = config.terrain.pixelM;
+const STEP = PIXEL_M / DEM_RES;
+if (!Number.isInteger(STEP) || STEP < 1) throw new Error(`terrain.pixelM ${PIXEL_M} is not a whole number of ${DEM_RES} m DEM cells`);
+const c0 = Math.max(0, Math.round((Math.min(...hillXs) - MARGIN_M - demOx) / DEM_RES - 0.5));
+const r0 = Math.max(0, Math.round((demOy - (Math.max(...hillYs) + MARGIN_M)) / DEM_RES - 0.5));
+const cLast = Math.min(demW - 1, Math.round((Math.max(...hillXs) + MARGIN_M - demOx) / DEM_RES - 0.5));
+const rLast = Math.min(demH - 1, Math.round((demOy - (Math.min(...hillYs) - MARGIN_M)) / DEM_RES - 0.5));
+const width = Math.floor((cLast - c0) / STEP) + 1;
+const height = Math.floor((rLast - r0) / STEP) + 1;
+const westEasting = demOx + (c0 + 0.5) * DEM_RES;
+const northNorthing = demOy - (r0 + 0.5) * DEM_RES;
+if (width * height > 4_000_000) {
+  console.warn(`A ${width} x ${height} terrain grid is far past what the ride has been tried with (README, "A large hill")`);
+}
 
 // Grid heights row 0 = north, col 0 = west.
 const heights = new Float32Array(width * height);
 let minElev = Infinity;
 let maxElev = -Infinity;
 for (let row = 0; row < height; row++) {
-  const demRow = r0 + row * PIXEL_M;
+  const demRow = r0 + row * STEP;
   for (let col = 0; col < width; col++) {
-    const demCol = c0 + col * PIXEL_M;
+    const demCol = c0 + col * STEP;
     const v = band[demRow * demW + demCol];
     if (!(v > -100)) throw new Error(`DEM nodata at row ${demRow}, col ${demCol}`);
     heights[row * width + col] = v;
@@ -562,22 +599,23 @@ const stats = {
   areaAcres: terrainStats.areaAcres,
 };
 
-const skimapConfig = existsSync(path.join(outDir, 'skimap.webp'))
-  ? {
-      image: 'skimap.webp',
-      attribution: 'Hart Highlands trail map',
-    }
-  : null;
+// A ski map image only when the config names one, with its credit, and the image is there
+// (git ignores it: README, "Music and ski map images").
+const skimapConfig =
+  config.skimap && existsSync(path.join(outDir, config.skimap.image)) ? config.skimap : undefined;
+
+// The config's facts first, then the boundary way's tags.
+const fact = (key) => config[key] ?? hillWay.tags?.[key] ?? null;
 
 const hillJson = {
   format: 1,
-  id: 'hart-highlands',
-  name: hillWay.tags?.name ?? 'Hart Highlands Ski Hill',
-  shortName: 'Hart Highlands',
-  region: 'Prince George, British Columbia, Canada',
-  operator: hillWay.tags?.operator ?? null,
-  website: hillWay.tags?.website ?? null,
-  wikidata: hillWay.tags?.wikidata ?? null,
+  id: config.id,
+  name: fact('name') ?? config.id,
+  shortName: config.shortName ?? fact('name') ?? config.id,
+  region: config.region ?? null,
+  operator: fact('operator'),
+  website: fact('website'),
+  wikidata: fact('wikidata'),
   center: { lon: roundCoord(centerLon), lat: roundCoord(centerLat) },
   terrain: {
     file: 'terrain.bin',
@@ -598,25 +636,10 @@ const hillJson = {
   lifts: { file: 'lifts.geojson' },
   skimap: skimapConfig,
   stats,
-  attribution: [
-    {
-      id: 'osm',
-      name: 'OpenStreetMap contributors',
-      data: 'Ski runs, lifts, hill boundary, forest, buildings and surrounding roads',
-      licence: 'Open Database License (ODbL) 1.0',
-      url: 'https://www.openstreetmap.org/copyright',
-    },
-    {
-      id: 'lidarbc',
-      name: 'LiDARBC 2024 1 m DEM',
-      data: 'Bare-earth terrain elevation (downsampled to 2 m grid)',
-      licence: 'Open Government Licence – British Columbia',
-      url: 'https://www2.gov.bc.ca/gov/content/data/geographic-data-services/lidarbc',
-    },
-  ],
+  attribution: config.attribution,
   sources: {
-    osm: 'OpenStreetMap Overpass extract for the Hart Highlands area',
-    dem: 'LiDARBC 2024 1 m LiDAR DEM tiles 093g096_4_4_2, 093g096_4_4_4, 093g097_3_3_3, 093g097_3_3_1 (UTM 10N, EPSG:26910), mosaicked and downsampled to 2 m',
+    osm: config.osm.source,
+    dem: config.dem.source,
   },
 };
 

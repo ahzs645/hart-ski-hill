@@ -119,8 +119,8 @@
     }
   ],
   "sources": {
-    "osm": "OpenStreetMap Overpass extract for the Hart Highlands area",
-    "dem": "LiDARBC 2024 1 m LiDAR DEM tiles 093g096_4_4_2, 093g096_4_4_4, 093g097_3_3_3, 093g097_3_3_1 (UTM 10N, EPSG:26910), mosaicked and downsampled to 2 m"
+    "osm": "OpenStreetMap API extract (map call) for the Hart Highlands area",
+    "dem": "LiDARBC 2024 1 m LiDAR DEM tiles 093g096_4_4_2, 093g096_4_4_4, 093g097_3_3_3, 093g097_3_3_1 (NAD83(CSRS) / UTM zone 10N, EPSG:3157), mosaicked and downsampled to 2 m"
   },
   "surroundings": {
     "file": "surroundings.bin",
@@ -131,7 +131,7 @@
   },
   "trees": {
     "file": "trees.bin",
-    "count": 24023,
+    "count": 31587,
     "x": -901.0,
     "z": -923.0,
     "spanM": 2400

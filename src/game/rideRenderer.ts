@@ -38,6 +38,12 @@ export interface RideConditions {
   cloudCover: number;
   /** How far one can see, km. The ride's haze reaches about two thirds of the way to the sky's colour at a quarter of it. */
   visibilityKm: number;
+  /**
+   * The moon, which lights the ride once the sun has gone down: where it is (as `sun`) and its strength, 1 a full moon
+   * on a clear night. It fades in as the sun sinks (none while the sun is up, all of it 6° under) and is dimmed by
+   * cloud. Absent: no moon, and night is lit by the sky alone.
+   */
+  moon?: { azimuthDegrees: number; elevationDegrees: number; strength: number };
 }
 
 /** An sRGB colour (`#rrggbb`) as linear numbers, as three.js reads one. */
@@ -60,6 +66,8 @@ export const RIDE_CONDITIONS: RideConditions = {
   weather: 'clear',
   cloudCover: 0,
   visibilityKm: 12,
+  // Opposite the sun and low, as a near-full moon rises against a low sun; it lights nothing while the sun is up.
+  moon: { azimuthDegrees: 230, elevationDegrees: 8, strength: 0.85 },
 };
 
 /** Metres on the hill's own plane: `x` east, `y` up, `z` south. */

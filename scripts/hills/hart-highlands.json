@@ -1,0 +1,46 @@
+{
+  "id": "hart-highlands",
+  "name": "Hart Highlands Ski Hill",
+  "shortName": "Hart Highlands",
+  "region": "Prince George, British Columbia, Canada",
+  "operator": "Hart Highlands Winter Club",
+  "website": "https://www.hartskihill.com/",
+  "wikidata": "Q5674166",
+  "out": "public/hills/hart-highlands",
+  "osm": {
+    "boundaryWay": 103619373,
+    "bbox": { "west": -122.804, "south": 53.979, "east": -122.785, "north": 53.989 },
+    "source": "OpenStreetMap API extract (map call) for the Hart Highlands area"
+  },
+  "projection": { "utmZone": 10, "northern": true },
+  "dem": {
+    "resolutionM": 1,
+    "bbox": { "west": -122.8015, "south": 53.9805, "east": -122.7885, "north": 53.9875 },
+    "tiles": [
+      "https://nrs.objectstore.gov.bc.ca/gdwuts/093/093g/2024/dem/bc_093g096_4_4_2_xli1m_utm10_20240713_20240713.tif",
+      "https://nrs.objectstore.gov.bc.ca/gdwuts/093/093g/2024/dem/bc_093g096_4_4_4_xli1m_utm10_20240713_20240713.tif",
+      "https://nrs.objectstore.gov.bc.ca/gdwuts/093/093g/2024/dem/bc_093g097_3_3_3_xli1m_utm10_20240713_20240713.tif",
+      "https://nrs.objectstore.gov.bc.ca/gdwuts/093/093g/2024/dem/bc_093g097_3_3_1_xli1m_utm10_20240713_20240713.tif"
+    ],
+    "source": "LiDARBC 2024 1 m LiDAR DEM tiles 093g096_4_4_2, 093g096_4_4_4, 093g097_3_3_3, 093g097_3_3_1 (NAD83(CSRS) / UTM zone 10N, EPSG:3157), mosaicked and downsampled to 2 m"
+  },
+  "terrain": { "pixelM": 2, "marginM": 60 },
+  "surroundings": { "spanM": 5760, "cellM": 16, "canopyCellM": 4 },
+  "trees": { "spanM": 2400 },
+  "attribution": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap contributors",
+      "data": "Ski runs, lifts, hill boundary, forest, buildings and surrounding roads",
+      "licence": "Open Database License (ODbL) 1.0",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "lidarbc",
+      "name": "LiDARBC 2024 1 m DEM",
+      "data": "Bare-earth terrain elevation (downsampled to 2 m grid)",
+      "licence": "Open Government Licence – British Columbia",
+      "url": "https://www2.gov.bc.ca/gov/content/data/geographic-data-services/lidarbc"
+    }
+  ]
+}
