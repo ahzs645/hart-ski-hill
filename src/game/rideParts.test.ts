@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { loadHart } from '../hill/hart.fixture';
 import type { PlainMesh } from './rideParts';
-import { clearTrees, rideScenery, RiderFigure, routeMesh, SprayPuffs } from './rideParts';
+import { clearTrees, LiftCarriers, rideScenery, RiderFigure, routeMesh, SprayPuffs } from './rideParts';
+import { planLifts } from './world/lifts/plan';
 import type { RiderPose } from './rideRenderer';
 import { standingTrees } from './world/forest';
 import { snowShapes } from './world/snowShapes';
@@ -65,16 +66,16 @@ function wellFormed(mesh: PlainMesh): void {
 }
 
 describe('the ride scenery as plain meshes', () => {
-  const scenery = rideScenery(hill, { shapes });
+  const lifts = planLifts(hill);
+  const scenery = rideScenery(hill, { shapes, lifts, trees: standingTrees(hill) });
 
   it('holds the houses, the lifts, what stands along the runs and the shaped snow, each well formed', () => {
     const groups = new Set(scenery.map((mesh) => mesh.id.split('/')[0]));
-    expect([...groups].sort()).toEqual(['houses', 'lifts', 'runs', 'shaped-snow']);
+    expect([...groups].sort()).toEqual(['furniture', 'houses', 'lifts', 'runs', 'shaped-snow']);
     expect(new Set(scenery.map((mesh) => mesh.id)).size).toBe(scenery.length);
     scenery.forEach(wellFormed);
-    // Masts, arms, rods and bars stand on each lift as instances; poles and bands along every run.
-    const instanced = scenery.filter((mesh) => mesh.instances);
-    expect(instanced.filter((mesh) => mesh.id.startsWith('lifts/')).map((mesh) => mesh.id.split('-')[1])).toEqual(['masts', 'arms', 'rods', 'bars']);
+    // Each lift's towers, then the stations and the ropes of them all.
+    expect(scenery.filter((mesh) => mesh.id.startsWith('lifts/')).map((mesh) => mesh.id.replace(/^lifts\/|-\d+$/g, ''))).toEqual([...hill.lifts.map(() => 'lift-line'), 'lift-stations', 'lift-ropes']);
     // A band of each difficulty's colour is its own mesh.
     expect(scenery.filter((mesh) => mesh.id.startsWith('runs/marker-bands')).length).toBeGreaterThan(1);
     expect(scenery.filter((mesh) => mesh.id.startsWith('shaped-snow')).length).toBe(shapes.length);
@@ -99,11 +100,25 @@ describe('the ride scenery as plain meshes', () => {
     expect(vertices).toBeLessThan(400_000);
   });
 
-  it('puts the lift cables at their height over the lift line', () => {
-    const cables = scenery.filter((mesh) => mesh.id.startsWith('lifts/line'));
-    expect(cables.length).toBe(hill.lifts.length * 2);
-    const [x, y, z] = placed(cables[0])[0];
-    expect(y - hill.land.elevationAt(x, z)).toBeCloseTo(6.1, 0);
+  it('hangs the ropes clear of the snow', () => {
+    const [ropes] = scenery.filter((mesh) => mesh.id.startsWith('lifts/lift-ropes'));
+    for (const [x, y, z] of placed(ropes)) expect(y - hill.land.elevationAt(x, z)).toBeGreaterThan(2.6);
+  });
+
+  it('puts the nearest bars of the lifts where the clock has them, and the rest nowhere', () => {
+    const carriers = new LiftCarriers(lifts, 10);
+    carriers.parts.forEach(wellFormed);
+    const [line] = lifts;
+    const { x, y, z } = line.carrier(3, 50);
+    const view = { eye: { x, y, z: z + 1 }, target: { x, y, z }, rider: { x, y: y - 6, z }, riderInView: true, clock: 50 };
+    const frames = carriers.transforms(view);
+    expect(frames.length).toBe(carriers.parts.length * 16);
+    [x, y, z].forEach((v, i) => expect(frames[12 + i]).toBeCloseTo(v, 2));
+    const shown = (f: Float32Array) => carriers.parts.filter((_, i) => f[i * 16 + 15] === 1).map((part) => part.id);
+    expect(shown(frames)).toHaveLength(10);
+    // The one a rider is on comes apart: its drum, its cord and its T.
+    const ridden = shown(carriers.transforms({ ...view, seat: { kind: 'tow', lift: 0, carrier: 3, bar: 0 } }));
+    expect(ridden.filter((id) => id.includes('ridden'))).toHaveLength(3);
   });
 
   it('draws a route as an unlit line in the route colour, and nothing for none', () => {
@@ -128,15 +143,13 @@ describe('the rider as a headless figure', () => {
   const zeros = (transforms: Float32Array) =>
     figure.parts.map((_, i) => transforms.subarray(i * 16, i * 16 + 16).every((v) => v === 0));
 
-  it('has about forty well formed parts, numbered the same in every pose', () => {
-    expect(figure.parts.length).toBeGreaterThan(30);
-    expect(figure.parts.length).toBeLessThan(50);
+  it('has some fifty well formed parts, numbered the same in every pose', () => {
+    expect(figure.parts.length).toBeGreaterThan(40);
+    expect(figure.parts.length).toBeLessThan(60);
     figure.parts.forEach(wellFormed);
-    // The cloth comes last, declared to change shape.
-    const cloth = figure.parts[figure.parts.length - 1];
-    expect(cloth.id).toBe('rider/wingsuit');
-    expect(cloth.reshaped).toBe(true);
-    expect(figure.parts.filter((part) => part.reshaped)).toHaveLength(1);
+    // The cloths come last, declared to change shape.
+    expect(figure.parts.slice(-2).map((part) => part.id)).toEqual(['rider/clothes', 'rider/wingsuit']);
+    expect(figure.parts.map((part) => !!part.reshaped).lastIndexOf(false)).toBe(figure.parts.length - 3);
     const ids = figure.parts.map((part) => part.id);
     figure.pose(pose(), 0);
     const first = figure.transforms();
@@ -153,6 +166,7 @@ describe('the rider as a headless figure', () => {
     figure.pose(at, 0);
     const transforms = figure.transforms();
     const hidden = zeros(transforms);
+    expect(hidden[figure.parts.length - 2]).toBe(false);
     figure.parts.forEach((_, i) => {
       if (hidden[i]) return;
       const e = transforms.subarray(i * 16, i * 16 + 16);
@@ -171,8 +185,8 @@ describe('the rider as a headless figure', () => {
     expect(onBoard.filter(Boolean).length).toBeGreaterThan(0);
     expect(onSkis.filter(Boolean).length).toBeGreaterThan(0);
     expect(onBoard).not.toEqual(onSkis);
-    // Hidden on the snow in both: the wing, its cords and the suit's cloth.
-    const wing = onBoard.map((hidden, i) => hidden && onSkis[i]);
+    // Hidden on the snow in both: the wing, its cords and the suit's cloth, and the stiff pieces nobody asked for.
+    const wing = onBoard.map((hidden, i) => hidden && onSkis[i] && !figure.parts[i].id.startsWith('rider/piece'));
     expect(wing.filter(Boolean).length).toBe(3);
     // In the air under the wing, it is shown.
     for (let k = 0; k < 20; k++) figure.pose(pose({ wing: true, grounded: false }), 0.1);
@@ -187,14 +201,56 @@ describe('the rider as a headless figure', () => {
   });
 });
 
+describe('the clothes', () => {
+  const figure = new RiderFigure();
+  const body = figure.parts.length - 2;
+  const at = (mesh: PlainMesh, e: Float32Array) => placed({ ...mesh, instances: e });
+
+  it('bend with every pose, in about seven thousand vertices', () => {
+    figure.pose(pose(), 0);
+    const [first] = figure.shapes();
+    expect(first.id).toBe('rider/clothes');
+    expect(first.positions.length).toBe(figure.parts[body].positions.length);
+    expect(first.positions.length / 3).toBeLessThan(8000);
+    figure.pose(pose({ tuck: 1 }), 0);
+    const [tucked] = figure.shapes();
+    expect(tucked.positions).not.toEqual(first.positions);
+    expect(tucked.positions.every(Number.isFinite)).toBe(true);
+    expect(tucked.normals.every(Number.isFinite)).toBe(true);
+  });
+
+  it('come in stiff pieces, in the same place, for an engine that cannot reshape them', () => {
+    figure.pose(pose({ lean: 0.8, tuck: 0.6 }), 0);
+    const bent = figure.transforms();
+    const stiff = figure.transforms(undefined, false);
+    const isPiece = figure.parts.map((part) => part.id.startsWith('rider/piece'));
+    expect(isPiece.filter(Boolean).length).toBeGreaterThan(14);
+    figure.parts.forEach((part, i) => {
+      const zero = (e: Float32Array) => e.subarray(i * 16, i * 16 + 16).every((v) => v === 0);
+      if (isPiece[i]) expect([zero(bent), zero(stiff)]).toEqual([true, false]);
+      else if (part.reshaped) expect(zero(stiff)).toBe(true);
+      else expect(zero(stiff)).toBe(zero(bent));
+    });
+    // Every piece lies within a few centimetres of the bent clothes.
+    const [shape] = figure.shapes();
+    const cloth = at({ ...figure.parts[body], positions: shape.positions }, bent.subarray(body * 16, body * 16 + 16));
+    const near = (p: number[]) => Math.min(...cloth.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])));
+    figure.parts.forEach((part, i) => {
+      if (!isPiece[i]) return;
+      const points = at(part, stiff.subarray(i * 16, i * 16 + 16));
+      for (let k = 0; k < points.length; k += 97) expect(near(points[k])).toBeLessThan(0.09);
+    });
+  });
+});
+
 describe('the wingsuit’s cloth', () => {
   it('is shown with its shape while the suit is worn in the air, and has none otherwise', () => {
     const figure = new RiderFigure();
     const cloth = figure.parts.length - 1;
     figure.pose(pose(), 0);
-    expect(figure.shapes()).toEqual([]);
+    expect(figure.shapes().map((shape) => shape.id)).toEqual(['rider/clothes']);
     for (let k = 0; k < 20; k++) figure.pose(pose({ suit: true, grounded: false, y: pose().y + 8 }), 0.1);
-    const [shape] = figure.shapes();
+    const shape = figure.shapes()[1];
     expect(shape.id).toBe('rider/wingsuit');
     expect(shape.positions.length).toBe(figure.parts[cloth].positions.length);
     expect(shape.normals.length).toBe(shape.positions.length);
@@ -228,7 +284,7 @@ describe('spray as numbers', () => {
     expect(live[3]).toBeGreaterThan(0);
     expect(live[4]).toBeGreaterThan(0);
     expect(live[4]).toBeLessThanOrEqual(0.5);
-    spray.step(1.2);
+    spray.step(2.5);
     expect(spray.live().length).toBe(0);
     spray.emit(10, 700, 20, 1, 2, 0, 0.3);
     spray.step(0.05);

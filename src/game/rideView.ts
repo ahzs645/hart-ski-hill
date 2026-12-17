@@ -12,26 +12,43 @@ import { DEFAULT_LAYER_STATE, LIFT_COLOR, MapRenderer } from '../map/mapRenderer
 import { groomingOf } from '../hill/grooming';
 import { RideAudio } from './audio';
 import { RideControls } from './controls';
+import { LiftRide } from './liftRide';
+import { PhotoBar, pictureOf, saveFile } from './photoBar';
+import { PhotoCamera } from './photoCamera';
+import { besideTheRun, Recording, type Felt, type Moment } from './recording';
+import { ReplayBar, REPLAY_RATES } from './replayBar';
 import type { Gear } from './rider';
+import { escapeHtml, formatGap, formatTimer } from './rideText';
+import { browserTimes, placeDown, RunClock, type TimeStore } from './runTimes';
+import { FinishCard, writeTimes } from './timesBoard';
 import {
   RIDE_CONDITIONS,
+  RIDE_LAMP,
+  RIDE_LENS,
+  type LiftSeat,
   type Point3,
   type RideConditions,
   type RideRenderer,
   type RideRendererFactory,
+  type RideViewpoint,
   type RideWorld,
 } from './rideRenderer';
 import { MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning } from './riding';
+import { breezeAt } from './breeze';
+import { SnowThrown, type Throwing } from './snowThrown';
 import { standingTrees } from './world/forest';
+import type { LiftLine } from './world/lifts/liftLine';
+import { planLifts } from './world/lifts/plan';
 import { createRideGround } from './world/rideGround';
 import { createRideStage } from './world/rideStage';
 import { groomedLines, RunFields } from './world/runField';
 import { shapedHeight, snowShapes, type SnowShape } from './world/snowShapes';
 import { parkRails } from './world/village';
 
-export { linearRgb, RIDE_CONDITIONS, RIDE_LENS, RIDE_SUN } from './rideRenderer';
+export { linearRgb, RIDE_CONDITIONS, RIDE_LAMP, RIDE_LENS, RIDE_SUN } from './rideRenderer';
+export { siderealDegrees, starsUp } from './world/nightSky';
 export { createRideStage } from './world/rideStage';
-export { clearTrees, rideScenery, RiderFigure, routeMesh, SprayPuffs, SPRAY_PUFFS, type PlainMesh } from './rideParts';
+export { clearTrees, LiftCarriers, rideScenery, RiderFigure, routeMesh, SprayPuffs, SPRAY_PUFFS, type PlainMesh } from './rideParts';
 export type { Gear } from './rider';
 export type { RunField } from './world/runField';
 export type {
@@ -68,7 +85,33 @@ export interface RideViewOptions {
   conditions?: RideConditions;
 }
 
-type CameraMode = 'chase' | 'first-person' | 'wide';
+type CameraMode = 'chase' | 'wide' | 'low' | 'side' | 'front' | 'first-person' | 'beside' | 'round';
+const CAMERAS: readonly CameraMode[] = ['chase', 'wide', 'low', 'side', 'front', 'first-person'];
+/** A replay has two more: cameras that stand beside the run, and one that goes round the rider. */
+const REPLAY_CAMERAS: readonly CameraMode[] = ['beside', 'round', ...CAMERAS];
+const CAMERA_NAMES: Record<CameraMode, string> = {
+  chase: 'Chase camera',
+  wide: 'Wide camera',
+  low: 'Low camera',
+  side: 'Side camera',
+  front: 'Front camera',
+  'first-person': 'First person',
+  beside: 'Beside the run',
+  round: 'Round the rider',
+};
+/** How much the lens opens at full speed, degrees, and the speeds it opens between, m/s. */
+const SPEED_LENS = { degrees: 8, from: 12, to: 31 };
+/** A jump that will last at least this long eases time down to this share of itself until the landing. */
+const BIG_AIR = { seconds: 1, time: 0.82 };
+/** After a pause the ride picks up from this share of its pace, over this long, so nobody is dropped into it. */
+const PICK_UP = { from: 0.3, seconds: 0.8 };
+/** A replay opens this long before its end, and the arrow keys move it by this, seconds. */
+const REPLAY_OPENS_S = 30;
+const REPLAY_STEP_S = 2;
+/** The widest picture saved, in pixels. */
+const PICTURE_WIDE_PX = 3840;
+/** A trunk closer than this going by is heard, metres. */
+const PASS_M = 5;
 type AbilityKey = 'wing' | 'suit' | 'drink';
 type SchoolStep = 'steer' | 'jump' | 'tuck';
 
@@ -79,43 +122,11 @@ interface AbilitySlot {
   cooldownTotal: number;
 }
 
-/** One moment of a ride: what is recorded, replayed, and put back afterwards. */
-interface Moment {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  heading: number;
-  turned: number;
-  slide: number;
-  plough: number;
-  push: number;
-  down: number;
-  lean: number;
-  tuck: number;
-  grounded: boolean;
-  backwards: boolean;
-  grabbing: boolean;
-  wing: boolean;
-  suit: boolean;
-}
-
 interface PreReplayState {
   moment: Moment;
   boost: number;
   maxDrop: number;
   elapsed: number;
-}
-
-interface LiftRide {
-  liftName: string;
-  line: Vec2[];
-  cumulative: number[];
-  s: number;
-  total: number;
-  speed: number;
 }
 
 const MINIMAP_PX = 176;
@@ -150,6 +161,8 @@ const BUMP_TEXT: Record<FallCause, string> = { ...FALL_TEXT, tree: 'Tree! Ease o
 const SPIN_POINTS: Record<number, number> = { 180: 150, 360: 300, 540: 500, 720: 800 };
 /** How close to the bottom of a lift its button shows, metres. */
 const LIFT_NEAR_M = 25;
+/** The L key takes the nearest lift whose line is this near. */
+const LIFT_REACH_M = 70;
 
 const SCHOOL_ORDER: SchoolStep[] = ['steer', 'jump', 'tuck'];
 const SCHOOL_CONTENT: Record<SchoolStep, { title: string; keys: string; touch: string }> = {
@@ -160,6 +173,10 @@ const SCHOOL_CONTENT: Record<SchoolStep, { title: string; keys: string; touch: s
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+/** How hard it blows, for the ear: 1 a still day. */
+const windOf = ({ weather }: RideConditions) => (weather === 'snow' ? 1.9 : weather === 'rain' ? 1.6 : weather === 'overcast' ? 1.2 : 1);
+/** Clear and by day: crystals hang in the air. */
+const glittersIn = ({ weather, sun }: RideConditions) => weather === 'clear' && sun.elevationDegrees > -1;
 /** Moves a point a share `t` of the way to another: all the way at 1. */
 function moveTowards(p: Point3, to: Point3, t: number): void {
   p.x += (to.x - p.x) * t;
@@ -192,56 +209,12 @@ function distanceToLine(p: Vec2, line: Vec2[]): number {
   return best;
 }
 
-function cumulativeLengths(points: Vec2[]): number[] {
-  const cum = [0];
-  for (let i = 1; i < points.length; i++) {
-    cum.push(cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z));
-  }
-  return cum;
-}
-
-function pointAlongWithCum(line: Vec2[], cum: number[], s: number): Vec2 {
-  if (line.length === 0) return { x: 0, z: 0 };
-  if (line.length === 1) return line[0];
-  const total = cum[cum.length - 1];
-  const target = clamp(s, 0, total);
-  for (let i = 1; i < line.length; i++) {
-    if (cum[i] >= target) {
-      const seg = cum[i] - cum[i - 1];
-      if (seg <= 1e-9) return line[i];
-      const t = (target - cum[i - 1]) / seg;
-      return {
-        x: line[i - 1].x + (line[i].x - line[i - 1].x) * t,
-        z: line[i - 1].z + (line[i].z - line[i - 1].z) * t,
-      };
-    }
-  }
-  return line[line.length - 1];
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-/** Timer with tenths, as used by the ride HUD (m:ss.t). */
 /** Who the ground and trees are from, short, from the package's attribution (LiDARBC, NRCan). */
 function groundCredits(hill: Hill): string {
   const short = (a: { id: string; name: string }) =>
     a.id === 'lidarbc' ? 'LiDARBC' : /natural resources canada/i.test(a.name) ? 'NRCan' : a.name;
   const names = (hill.meta.attribution ?? []).filter((a) => a.id !== 'osm').map(short);
   return [...new Set(names)].join(' · ');
-}
-
-function formatTimer(seconds: number): string {
-  const total = Math.max(0, seconds);
-  const minutes = Math.floor(total / 60);
-  const secs = Math.floor(total % 60);
-  const tenths = Math.floor((total * 10) % 10);
-  return `${minutes}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
 export class RideView {
@@ -262,6 +235,7 @@ export class RideView {
   private minimapStill: HTMLCanvasElement | null = null;
   private readonly ground: RideGround;
   private readonly shapes: SnowShape[];
+  private readonly lifts: LiftLine[];
   private readonly fields: RunFields;
   private readonly ride: Riding;
   private controls!: RideControls;
@@ -290,7 +264,12 @@ export class RideView {
   private readonly pauseButton: HTMLButtonElement;
   private readonly tunerPanel: HTMLElement;
   private readonly tunerInputs: NodeListOf<HTMLInputElement>;
-  private readonly replayBanner: HTMLElement;
+  private readonly replayBar: ReplayBar;
+  private readonly photoBar: PhotoBar;
+  private readonly finishCard: FinishCard;
+  private readonly hudRunTime: HTMLElement;
+  private readonly timesList: HTMLElement;
+  private readonly lampLabel: HTMLElement;
   private readonly recIndicator: HTMLElement;
   private readonly soundLabel: HTMLElement;
   private readonly fallsLabel: HTMLElement;
@@ -310,13 +289,18 @@ export class RideView {
   private boosting = false;
   /** Lean into the turn, -1 left to 1 right. */
   private lean = 0;
+  private felt: Felt = { airTime: 0, airLeft: 0, impact: 0, landed: 9, pole: 0, poled: 9, brush: 0, brushed: 9 };
   private tuckAmount = 0;
   private jumpCharging = false;
   private jumpWindup = 0;
   private lying = false;
   private onLift: LiftRide | null = null;
+  /** How the lift carries the rider now. */
+  private liftSeat: LiftSeat | undefined;
   private score = 0;
   private elapsed = 0;
+  /** The hill's own time, seconds: where the lifts' chairs are. A replay puts it back to the moment shown. */
+  private clock = 0;
   private started = false;
   private maxDrop = 0;
   private currentRun = '';
@@ -325,20 +309,47 @@ export class RideView {
   private groomed = 1;
   private runCheckTimer = 0;
   private cameraMode: CameraMode = 'chase';
+  /** What is drawn from: the camera, turned by where the player is looking. */
+  private readonly seen = { eye: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: 0 } };
+  private lens: number = RIDE_LENS.verticalFovDegrees;
+  private readonly steadyLens = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** How fast time runs: slower through a big jump, and for a moment after a pause. */
+  private pace = 1;
+  private picksUp = 1;
+  private headingWas = 0;
+  private lateral = 0;
+  private forest = 0;
+  private passed: { x: number; z: number } | null = null;
+  private wind = 1;
   private readonly eye: Point3 = { x: 0, y: 0, z: 0 };
   private readonly cameraTarget: Point3 = { x: 0, y: 0, z: 0 };
-  private sprayTimer = 0;
+  private readonly thrown = new SnowThrown((...snow) => this.stage.throwSnow(...snow));
+  private glitters = false;
+  /** Seconds of full gust until the next tree lets its snow go. */
+  private shedWait = 0.5;
   private hudTimerAccum = 0;
   private minimapTimer = 0;
   private toastTimeout = 0;
   private readonly abilities: Record<AbilityKey, AbilitySlot> = createAbilitySlots();
   private readonly tuning: RideTuning = { gravityScale: 1, dragScale: 1, turnScale: 1, boostStrength: 1, falls: true };
-  private readonly replayFrames: Moment[] = [];
+  private readonly recording = new Recording();
   private replayMoment: Moment | null = null;
   private replayMode = false;
-  private replayCursor = 0;
-  private replayAccum = 0;
-  private replayRecordTimer = 0;
+  private replayClock = 0;
+  private replayRate = 1;
+  private replayPlaying = true;
+  /** The camera the ride had before a replay. */
+  private rideCamera: CameraMode = 'chase';
+  private shotLens: number | null = null;
+  /** A picture being taken: everything stands still, and its camera goes where it is put. */
+  private photo: PhotoCamera | null = null;
+  private photoMoved = true;
+  private conditions: RideConditions;
+  /** The headlamp as the player set it; null: by the light. */
+  private lampSet: boolean | null = null;
+  private readonly lampAim = { yaw: 0, pitch: -0.2 };
+  private readonly times: TimeStore;
+  private readonly runClock: RunClock;
   private preReplay: PreReplayState | null = null;
   private clipRecording = false;
   private mediaRecorder: MediaRecorder | null = null;
@@ -380,6 +391,7 @@ export class RideView {
       </div>
       <div class="ride-hud ride-hud-timer">
         <strong class="hud-timer-value">0:00.0</strong>
+        <span class="hud-run-time" hidden></span>
       </div>
       <div class="ride-hud ride-hud-minimap">
         <div class="ride-minimap-card">
@@ -473,19 +485,21 @@ export class RideView {
             <span><kbd>W</kbd>/<kbd>↑</kbd> tuck, and push along the flat</span>
             <span><kbd>S</kbd>/<kbd>↓</kbd> <span class="help-brake"></span></span>
             <span><kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> steer; in the air, spin</span>
-            <span><kbd>Space</kbd> hold, let go to jump</span>
+            <span><kbd>Space</kbd> hold, let go to jump; held over a lip it jumps by itself</span>
             <span><kbd>Shift</kbd>/<kbd>J</kbd>/<kbd>K</kbd> grab in the air; on the snow, turn backwards (switch)</span>
             <span><kbd>E</kbd>/<kbd>B</kbd> boost · <kbd>G</kbd> wing · <kbd>F</kbd> suit · <kbd>Q</kbd> drink</span>
-            <span><kbd>V</kbd> look back · <kbd>L</kbd> lift · <kbd>X</kbd> lie down</span>
+            <span>Drag to look around · <kbd>V</kbd> look back · <kbd>L</kbd> lift · <kbd>X</kbd> lie down</span>
             <span><kbd>C</kbd> camera · <kbd>R</kbd> respawn · <kbd>H</kbd> HUD</span>
-            <span><kbd>T</kbd> tuner · <kbd>P</kbd> replay · <kbd>Y</kbd> clip · <kbd>U</kbd> sound</span>
+            <span><kbd>P</kbd> replay · <kbd>O</kbd> photo · <kbd>Y</kbd> clip · <kbd>I</kbd> headlamp</span>
+            <span><kbd>T</kbd> tuner · <kbd>U</kbd> sound</span>
             <span><kbd>Z</kbd> snowboard or skis · <kbd>M</kbd> trail map</span>
           </div>
           <div class="pause-controls pause-controls-touch">
             <span><b>Left thumb</b> drag to steer; in the air, spin</span>
             <span><b>Push up</b> tuck, and push along the flat</span>
             <span><b>Pull down</b> <span class="help-brake"></span></span>
-            <span><b>Jump</b> hold, let go to pop</span>
+            <span><b>Jump</b> hold, let go to pop; held over a lip it pops by itself</span>
+            <span><b>Drag the view</b> look around</span>
             <span><b>Switch</b> ride backwards; in the air it is <b>Grab</b></span>
           </div>
           <div class="pause-actions">
@@ -494,13 +508,16 @@ export class RideView {
             <button type="button" class="ride-btn" data-action="gear">Ride on · <span class="hud-gear-value">Snowboard</span></button>
             <button type="button" class="ride-btn" data-action="sound"><span class="sound-label">Sound</span></button>
             <button type="button" class="ride-btn" data-action="falls">Falls · <span class="falls-label">On</span></button>
+            <button type="button" class="ride-btn" data-action="lamp">Headlamp · <span class="lamp-label">Off</span></button>
             <button type="button" class="ride-btn" data-action="replay">Replay</button>
+            <button type="button" class="ride-btn" data-action="photo">Photo</button>
+            <button type="button" class="ride-btn" data-action="times" aria-expanded="false">Best times</button>
             <button type="button" class="ride-btn" data-tuner-open>Tuner</button>
             <button type="button" class="ride-btn is-main" data-action="map">Trail map</button>
           </div>
+          <div class="ride-times" hidden></div>
         </div>
       </div>
-      <div class="ride-replay-banner" hidden>Replay — press P to exit</div>
       <div class="ride-rec-indicator" hidden><span></span>REC</div>
       <div class="ride-hud-hidden-hint" hidden>Press <kbd>H</kbd> to show the HUD</div>
       <div class="ride-toast" role="status" aria-live="polite"></div>
@@ -535,7 +552,34 @@ export class RideView {
     this.pauseButton = q<HTMLButtonElement>('.hud-pause-btn');
     this.tunerPanel = q<HTMLElement>('.ride-tuner');
     this.tunerInputs = this.root.querySelectorAll<HTMLInputElement>('input[data-tune]');
-    this.replayBanner = q<HTMLElement>('.ride-replay-banner');
+    this.hudRunTime = q<HTMLElement>('.hud-run-time');
+    this.timesList = q<HTMLElement>('.ride-times');
+    this.lampLabel = q<HTMLElement>('.lamp-label');
+    this.replayBar = new ReplayBar({
+      play: () => this.playReplay(),
+      seek: (share) => this.seekReplay(this.recording.start + share * (this.recording.end - this.recording.start)),
+      rate: (rate) => this.setReplayRate(rate),
+      camera: () => this.cycleCamera(),
+      photo: () => this.togglePhoto(),
+      exit: () => this.toggleReplay(),
+    });
+    this.photoBar = new PhotoBar(this.root, {
+      take: () => void this.takePicture(),
+      exit: () => this.togglePhoto(),
+      moved: () => {
+        this.photoMoved = true;
+      },
+    });
+    this.finishCard = new FinishCard({
+      again: (runId) => this.start({ runId }),
+      replay: () => this.toggleReplay(),
+    });
+    this.root.append(this.replayBar.element, this.photoBar.element, this.finishCard.element);
+    this.times = browserTimes(hill.meta.id);
+    this.runClock = new RunClock(
+      hill.runs.map((run) => ({ id: run.id, name: run.displayName, local: run.local, halfWidthM: groomingOf(run).halfWidthM })),
+      this.times,
+    );
     this.recIndicator = q<HTMLElement>('.ride-rec-indicator');
     this.soundLabel = q<HTMLElement>('.sound-label');
     this.fallsLabel = q<HTMLElement>('.falls-label');
@@ -570,8 +614,10 @@ export class RideView {
       shapes: snowShapes(hill.runs),
       trees: standingTrees(hill),
       rails: parkRails(hill),
+      lifts: planLifts(hill),
     };
     this.shapes = world.shapes;
+    this.lifts = world.lifts;
     this.fields = fields;
     this.ground = createRideGround(hill, world);
     this.ride = new Riding(this.ground, this.tuning);
@@ -582,6 +628,10 @@ export class RideView {
       lowPower: this.lowPower,
       conditions: options.conditions ?? RIDE_CONDITIONS,
     });
+    this.conditions = options.conditions ?? RIDE_CONDITIONS;
+    this.wind = windOf(this.conditions);
+    this.glitters = glittersIn(this.conditions);
+    this.showLampState();
     // `?measure` in the address hands the ride to a measuring script (README, "Testing"); nothing else reads it.
     if (new URLSearchParams(location.search).has('measure')) Object.assign(window, { hartRide: this });
 
@@ -625,6 +675,7 @@ export class RideView {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('focus', this.onWindowFocus);
   }
 
   private setGear(gear: Gear): void {
@@ -632,7 +683,7 @@ export class RideView {
     this.ride.gear = gear;
     this.hudGear.textContent = gear === 'board' ? 'Snowboard' : 'Skis';
     this.brakeHelp.forEach((el) => {
-      el.textContent = gear === 'board' ? 'slide sideways to a stop' : 'snowplough; with a turn, stop sideways';
+      el.textContent = `${gear === 'board' ? 'slide sideways to a stop' : 'snowplough; with a turn, stop sideways'}; inside a turn, drive the edges`;
     });
   }
 
@@ -643,6 +694,7 @@ export class RideView {
 
   private toggleGear(): void {
     const gear: Gear = this.ride.gear === 'board' ? 'skis' : 'board';
+    this.runClock.stop();
     this.setGear(gear);
     this.updateSkierTransform(0);
     this.showToast(gear === 'board' ? 'Snowboard' : 'Skis');
@@ -681,6 +733,11 @@ export class RideView {
   /** Draws under other light and weather from the next picture; the ride and the rider carry on as they are. */
   setConditions(conditions: RideConditions): void {
     this.stage.setConditions(conditions);
+    this.conditions = conditions;
+    this.wind = windOf(conditions);
+    this.glitters = glittersIn(conditions);
+    this.photoMoved = true;
+    this.showLampState();
     if (!this.running && this.active) this.draw();
   }
 
@@ -713,8 +770,10 @@ export class RideView {
   start(options: RideStartOptions = {}): void {
     this.audio.resume();
     this.setPaused(false, true);
+    this.leavePhoto();
+    this.finishCard.hide();
     if (this.clipRecording) this.stopClip();
-    if (this.replayMode) this.exitReplay(true);
+    if (this.replayMode) this.exitReplay();
     this.tunerPanel.hidden = true;
     this.setRoute(options.route ?? null);
     let spawn = options.start;
@@ -760,8 +819,8 @@ export class RideView {
   }
 
   respawn(): void {
-    if (this.replayMode) this.exitReplay(true);
-    if (this.onLift) this.onLift = null;
+    if (this.replayMode) this.exitReplay();
+    this.forgetLift();
     if (this.lying) this.lying = false;
     this.resetToSpawn(false);
     this.showToast(`Respawn: ${this.spawn.label || 'hill'}`);
@@ -776,12 +835,13 @@ export class RideView {
     this.lean = 0;
     this.tuckAmount = 0;
     this.lying = false;
-    this.onLift = null;
+    this.forgetLift();
     for (const key of ABILITY_KEYS) {
       this.abilities[key].active = 0;
       this.abilities[key].cooldown = 0;
     }
     this.lastTrack = null;
+    this.runClock.stop();
     this.stage.clearSnow();
     if (resetTimer) this.stage.clearTracks();
     if (resetTimer) {
@@ -789,10 +849,7 @@ export class RideView {
       this.started = false;
       this.maxDrop = 0;
       this.score = 0;
-      this.replayFrames.length = 0;
-      this.replayCursor = 0;
-      this.replayAccum = 0;
-      this.replayRecordTimer = 0;
+      this.recording.clear();
       this.jumpCharging = false;
       this.jumpWindup = 0;
       this.schoolSteps.steer = false;
@@ -819,7 +876,10 @@ export class RideView {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('focus', this.onWindowFocus);
     this.stopClip(false);
+    this.photoBar.close();
+    this.finishCard.hide();
     window.clearTimeout(this.toastTimeout);
     window.clearTimeout(this.schoolHideTimer);
     this.audio.dispose();
@@ -845,6 +905,16 @@ export class RideView {
         else if (action === 'replay') {
           this.setPaused(false, true);
           this.toggleReplay();
+        } else if (action === 'photo') {
+          this.setPaused(false, true);
+          this.togglePhoto();
+        } else if (action === 'lamp') this.toggleLamp();
+        else if (action === 'times') {
+          const opens = this.timesList.hidden;
+          if (opens) writeTimes(this.timesList, this.hill.runs, this.times, this.ride.gear);
+          this.timesList.hidden = !opens;
+          button.setAttribute('aria-expanded', String(opens));
+          this.pauseEl.classList.toggle('is-times', opens);
         } else if (action === 'falls') {
           this.setFalls(!this.tuning.falls);
           try {
@@ -873,6 +943,11 @@ export class RideView {
         const action = button.dataset.rideAction;
         if (action === 'skip-school' || action === 'close-school') this.markSchoolDone();
       });
+    });
+
+    this.timesList.addEventListener('click', (event) => {
+      const run = (event.target as HTMLElement).closest<HTMLElement>('[data-top]')?.dataset.top;
+      if (run) this.start({ runId: run });
     });
 
     this.root.querySelector<HTMLButtonElement>('[data-tuner-close]')?.addEventListener('click', () => {
@@ -923,6 +998,7 @@ export class RideView {
       this.audio.setBoost(false);
       if (!silent) this.showToast('Paused');
     } else if (!silent) {
+      this.picksUp = PICK_UP.from;
       this.showToast('Resumed');
     }
   }
@@ -954,9 +1030,18 @@ export class RideView {
       return;
     }
     if (event.repeat) {
+      if (this.replayMode && !this.photo && this.replayKey(event.code)) return;
       this.controls.keyDown(event.code);
       return;
     }
+    if (this.photo) {
+      if (event.code === 'Space' || event.code === 'Enter') void this.takePicture();
+      else if (event.code === 'KeyO' || event.code === 'Escape') this.togglePhoto();
+      else if (event.code === 'KeyI') this.toggleLamp();
+      else this.controls.keyDown(event.code);
+      return;
+    }
+    if (this.replayMode && this.replayKey(event.code)) return;
     switch (event.code) {
       case 'KeyR':
         this.respawn();
@@ -976,6 +1061,12 @@ export class RideView {
         break;
       case 'KeyP':
         this.toggleReplay();
+        break;
+      case 'KeyO':
+        this.togglePhoto();
+        break;
+      case 'KeyI':
+        this.toggleLamp();
         break;
       case 'KeyY':
         this.toggleClip();
@@ -1006,7 +1097,7 @@ export class RideView {
         break;
       case 'Escape':
         if (!this.tunerPanel.hidden) this.tunerPanel.hidden = true;
-        else if (this.replayMode) this.exitReplay(true);
+        else if (this.replayMode) this.exitReplay();
         else this.setPaused(!this.paused);
         break;
       default:
@@ -1026,16 +1117,150 @@ export class RideView {
     this.controls.clear();
     this.jumpCharging = false;
     this.jumpWindup = 0;
+    // Looking elsewhere: a ride under way waits, and is quiet.
+    if (this.active && this.started && !this.replayMode && !this.photo) this.setPaused(true, true);
+    this.audio.setAway(true);
+  };
+
+  private readonly onWindowFocus = (): void => {
+    this.audio.setAway(false);
   };
 
   cycleCamera(): void {
-    const order: CameraMode[] = ['chase', 'wide', 'first-person'];
-    const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
-    this.cameraMode = next;
-    this.hudCamera.textContent =
-      next === 'chase' ? 'Chase camera' : next === 'wide' ? 'Wide camera' : 'First person';
-    this.showToast(this.hudCamera.textContent);
-    this.stage.showRider(next !== 'first-person');
+    const cameras = this.replayMode ? REPLAY_CAMERAS : CAMERAS;
+    this.setCamera(cameras[(cameras.indexOf(this.cameraMode) + 1) % cameras.length]);
+    this.showToast(CAMERA_NAMES[this.cameraMode]);
+  }
+
+  private setCamera(camera: CameraMode): void {
+    this.cameraMode = camera;
+    if (camera !== 'beside') this.shotLens = null;
+    this.hudCamera.textContent = CAMERA_NAMES[camera];
+    this.stage.showRider(camera !== 'first-person');
+  }
+
+  // ---- headlamp ----
+
+  /** On by itself once it is dark, unless the player has said. */
+  private get lampOn(): boolean {
+    return this.lampSet ?? this.conditions.sun.elevationDegrees < RIDE_LAMP.onBelowDegrees;
+  }
+
+  private toggleLamp(): void {
+    this.lampSet = !this.lampOn;
+    this.photoMoved = true;
+    this.showLampState();
+    this.showToast(this.lampOn ? 'Headlamp on' : 'Headlamp off');
+  }
+
+  private showLampState(): void {
+    this.lampLabel.textContent = this.lampOn ? 'On' : 'Off';
+  }
+
+  /** Where the lamp on the rider's head is and what it points at: the snow ahead, into the turn, down to a landing. */
+  private lamp(dt: number): RideViewpoint['lamp'] {
+    if (!this.lampOn) return undefined;
+    const { ride } = this;
+    const { slopeX, slopeZ } = this.ground.slopeAt(ride.pos.x, ride.pos.z);
+    const facing = ride.heading + (this.replayMoment?.turned ?? ride.turned);
+    const climb = Math.atan(slopeX * Math.sin(facing) + slopeZ * Math.cos(facing));
+    const flying = !ride.grounded && !ride.rail && !this.onLift;
+    const yaw = facing - this.lean * 0.3;
+    const pitch = clamp(climb, -0.7, 0.4) - (flying ? 0.35 : 0.12);
+    const t = dt > 0 ? ease(9, dt) : 1;
+    this.lampAim.yaw += Math.atan2(Math.sin(yaw - this.lampAim.yaw), Math.cos(yaw - this.lampAim.yaw)) * t;
+    this.lampAim.pitch += (pitch - this.lampAim.pitch) * t;
+    const high = this.lying || ride.down > 0 ? 0.45 : 1.62 - 0.5 * this.tuckAmount;
+    const ahead = 0.22 + 0.5 * this.tuckAmount;
+    const [sin, cos] = [Math.sin(this.lampAim.yaw), Math.cos(this.lampAim.yaw)];
+    const level = Math.cos(this.lampAim.pitch);
+    return {
+      at: { x: ride.pos.x + sin * ahead, y: ride.y + high, z: ride.pos.z + cos * ahead },
+      toward: { x: sin * level, y: Math.sin(this.lampAim.pitch), z: cos * level },
+    };
+  }
+
+  // ---- photo ----
+
+  private togglePhoto(): void {
+    if (this.photo) {
+      this.leavePhoto();
+      return;
+    }
+    this.setPaused(false, true);
+    this.controls.clear();
+    this.jumpCharging = false;
+    this.jumpWindup = 0;
+    this.audio.setBoost(false);
+    this.audio.setMotion();
+    this.finishCard.hide();
+    this.photo = new PhotoCamera({ x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z }, this.seen.eye, this.lens);
+    this.photoMoved = true;
+    this.stage.showRider(true);
+    this.photoBar.open(this.photo);
+    this.root.classList.add('is-photo');
+  }
+
+  private leavePhoto(): void {
+    if (!this.photo) return;
+    this.photo = null;
+    this.photoBar.close();
+    this.root.classList.remove('is-photo');
+    this.controls.clear();
+    Object.assign(this.controls.look, { yaw: 0, pitch: 0 });
+    this.stage.showRider(this.cameraMode !== 'first-person');
+    this.picksUp = this.replayMode ? 1 : PICK_UP.from;
+  }
+
+  private movePhoto(dt: number): void {
+    const { photo, controls } = this;
+    if (!photo) return;
+    const key = (...codes: string[]) => (controls.has(...codes) ? 1 : 0);
+    const step = dt * (controls.has('ShiftLeft', 'ShiftRight') ? 16 : 4);
+    const right = key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft');
+    const forward = key('KeyW', 'ArrowUp') - key('KeyS', 'ArrowDown');
+    const up = key('KeyE') - key('KeyQ');
+    if (!right && !forward && !up) return;
+    photo.move(right * step, forward * step, up * step);
+    this.photoMoved = true;
+  }
+
+  /** Saves what the camera sees, as large as the picture can be drawn. */
+  private async takePicture(): Promise<void> {
+    const { width, height } = this.container.getBoundingClientRect();
+    const fine = Math.max(this.pixelRatio, Math.min(this.lowPower ? 2 : 4, PICTURE_WIDE_PX / Math.max(1, width)));
+    this.stage.resize(Math.round(width), Math.round(height), fine);
+    this.drawPhoto();
+    const { canvas } = this.stage;
+    // Read in the same breath as it is drawn: the canvas is wiped once this turn ends.
+    const credit = `${this.hill.meta.name} · © OpenStreetMap contributors · ${groundCredits(this.hill)}`;
+    const picture = canvas ? pictureOf(canvas, credit) : Promise.resolve(null);
+    this.resize();
+    this.photoMoved = true;
+    const blob = await picture.catch(() => null);
+    if (!blob) {
+      this.showToast('A picture cannot be saved here');
+      return;
+    }
+    const at = new Date();
+    const two = (n: number) => String(n).padStart(2, '0');
+    saveFile(blob, `${this.hill.meta.id}-${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.png`);
+    this.showToast('Picture saved');
+  }
+
+  private drawPhoto(): void {
+    if (!this.photo) return;
+    const { eye, target } = this.photo.view((x, z) => this.snowAt({ x, y: 0, z }));
+    this.stage.draw({
+      eye,
+      target,
+      rider: { x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z },
+      riderInView: true,
+      fovDegrees: this.photo.fovDegrees,
+      clock: this.replayMoment?.clock ?? this.clock,
+      seat: this.replayMoment ? this.replayMoment.seat : this.liftSeat,
+      lamp: this.lamp(0),
+    });
   }
 
   private toggleHud(): void {
@@ -1157,12 +1382,12 @@ export class RideView {
   private jumpDown(): void {
     if (this.paused) return;
     if (this.replayMode) {
-      if (this.touch) this.toggleReplay();
       return;
     }
     if (this.lying) this.toggleLieDown(false);
-    else if (this.onLift) this.dismountLift(false);
-    else if ((this.ride.grounded || this.ride.rail) && this.ride.down === 0) {
+    else if (this.onLift) {
+      if (!this.onLift.aloft(this.clock)) this.dismountLift();
+    } else if ((this.ride.grounded || this.ride.rail) && this.ride.down === 0) {
       this.jumpCharging = true;
       this.jumpWindup = 0;
     }
@@ -1184,7 +1409,9 @@ export class RideView {
   private onRideEvent(event: RideEvent): void {
     switch (event.type) {
       case 'land': {
-        if (event.airTime > 0.3) this.audio.land();
+        this.felt = { ...this.felt, impact: event.impact, landed: 0 };
+        if (event.airTime > 0.14) this.audio.land(event.impact);
+        if (event.airTime > 0.3) this.thrown.land(event.impact, this.throwing());
         const tricks: string[] = [];
         let points = 0;
         if (event.spinDeg > 0) {
@@ -1209,7 +1436,18 @@ export class RideView {
         this.showToast(this.ride.backwards ? 'Riding forwards' : 'Riding switch');
         break;
       case 'push':
-        this.audio.push();
+        if (this.ride.gear === 'skis') this.audio.pole(null);
+        else this.audio.push();
+        break;
+      case 'pole':
+        this.felt = { ...this.felt, pole: event.side, poled: 0 };
+        this.audio.pole(event.side);
+        this.thrown.pole(event.side, this.throwing());
+        break;
+      case 'brush':
+        this.felt = { ...this.felt, brush: event.side, brushed: 0 };
+        this.audio.brush(event.side, event.hard, this.ride.speed);
+        this.thrown.bough(event.side, event.hard, this.throwing());
         break;
       case 'bump':
         this.audio.crash();
@@ -1219,6 +1457,7 @@ export class RideView {
         this.jumpCharging = false;
         this.jumpWindup = 0;
         this.audio.crash();
+        this.thrown.land(7, this.throwing());
         this.showToast(FALL_TEXT[event.cause]);
         break;
       default:
@@ -1234,126 +1473,111 @@ export class RideView {
 
   /** The lift button: on when the rider could step onto one, or is riding one. */
   private updateLiftButton(): void {
+    const { onLift } = this;
     const near =
-      !this.onLift && !this.replayMode && !this.lying && this.ride.speed < 4 &&
+      !onLift && !this.lying && this.ride.speed < 4 &&
       this.hill.lifts.some(({ local }) => Math.hypot(local[0].x - this.ride.pos.x, local[0].z - this.ride.pos.z) < LIFT_NEAR_M);
-    this.liftButton.hidden = !near && !this.onLift;
-    const text = this.onLift ? 'Get off the lift' : 'Ride the lift';
-    this.liftButton.innerHTML = this.touch ? text : `<kbd>L</kbd>${text}`;
+    this.liftButton.hidden = this.replayMode || (!near && !onLift);
+    const text = !onLift ? 'Ride the lift' : onLift.waiting(this.clock) ? 'Step out' : onLift.aloft(this.clock) ? 'Skip to the top' : 'Get off the lift';
+    const button = this.touch ? text : `<kbd>L</kbd>${text}`;
+    if (this.liftButton.innerHTML !== button) this.liftButton.innerHTML = button;
   }
 
+  /** Steps up to the nearest lift; on one, gets off it, or from the air skips to the top. */
   private toggleLift(): void {
     if (this.replayMode) return;
     if (this.onLift) {
-      this.dismountLift(false);
+      this.dismountLift();
       return;
     }
     if (this.lying) this.toggleLieDown(false);
-    const { lifts } = this.hill;
-    let best: { liftName: string; line: Vec2[]; cumulative: number[]; s: number; total: number; dist: number } | null =
-      null;
-    for (const lift of lifts) {
-      const line = resampleLine(lift.local, 2);
-      const cumulative = cumulativeLengths(line);
-      const total = cumulative[cumulative.length - 1] ?? 0;
-      for (let i = 1; i < line.length; i++) {
-        const a = line[i - 1];
-        const b = line[i];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const len2 = dx * dx + dz * dz || 1;
-        const t = clamp(((this.ride.pos.x - a.x) * dx + (this.ride.pos.z - a.z) * dz) / len2, 0, 1);
-        const px = a.x + dx * t;
-        const pz = a.z + dz * t;
-        const dist = Math.hypot(this.ride.pos.x - px, this.ride.pos.z - pz);
-        if (!best || dist < best.dist) {
-          best = {
-            liftName: lift.displayName,
-            line,
-            cumulative,
-            s: cumulative[i - 1] + (cumulative[i] - cumulative[i - 1]) * t,
-            total,
-            dist,
-          };
-        }
-      }
-    }
-    if (!best || best.dist > 70) {
+    let best = { index: -1, away: LIFT_REACH_M };
+    this.hill.lifts.forEach((lift) => {
+      const away = distanceToLine(this.ride.pos, lift.local);
+      const index = this.lifts.findIndex((line) => line.id === lift.id);
+      if (index >= 0 && away < best.away) best = { index, away };
+    });
+    if (best.index < 0) {
       this.showToast('No lift nearby');
       return;
     }
-    const startS = best.s > best.total * 0.55 ? 0 : best.s;
-    this.onLift = {
-      liftName: best.liftName,
-      line: best.line,
-      cumulative: best.cumulative,
-      s: startS,
-      total: best.total,
-      speed: 5.2,
-    };
+    const lift = new LiftRide(this.lifts[best.index], best.index, this.ground, this.clock);
+    this.onLift = lift;
+    this.ride.place(this.ride.pos.x, this.ride.pos.z, this.ride.heading);
     this.boosting = false;
     this.jumpCharging = false;
     this.jumpWindup = 0;
-    this.currentRun = best.liftName;
+    this.pace = 1;
+    this.runClock.stop();
+    for (const key of ABILITY_KEYS) this.abilities[key].active = 0;
+    this.currentRun = lift.name;
     this.audio.resume();
-    this.showToast(this.touch ? `On ${best.liftName}` : `On ${best.liftName} — L or Space to dismount`);
-    const p = pointAlongWithCum(best.line, best.cumulative, this.onLift.s);
-    this.ride.place(p.x, p.z, this.ride.heading);
-    this.ride.y += 0.15;
+    this.showToast(lift.minutes >= 0.75 ? `${lift.name}: ${Math.round(lift.minutes)} min to the top` : `On ${lift.name}`);
+    this.updateLiftRide(0);
     this.updateLiftButton();
+    this.updateSkierTransform(0);
     this.snapCamera();
   }
 
   private updateLiftRide(dt: number): void {
-    const ride = this.onLift;
-    if (!ride) return;
-    ride.s += ride.speed * dt;
-    if (ride.s >= ride.total) {
-      this.dismountLift(true);
-      return;
-    }
-    const p = pointAlongWithCum(ride.line, ride.cumulative, ride.s);
-    const ahead = pointAlongWithCum(ride.line, ride.cumulative, Math.min(ride.total, ride.s + 1.5));
-    this.ride.pos = { x: p.x, z: p.z };
-    this.ride.y = this.hill.terrain.elevationAt(p.x, p.z) + 0.15;
-    if (Math.hypot(ahead.x - p.x, ahead.z - p.z) > 1e-4) {
-      this.ride.heading = Math.atan2(ahead.x - p.x, ahead.z - p.z);
-    }
-    this.ride.speed = ride.speed;
+    const { onLift, ride } = this;
+    if (!onLift) return;
+    const place = onLift.at(this.clock);
+    this.liftSeat = place.seat;
+    this.currentRun = onLift.name;
+    ride.pos = { x: place.x, z: place.z };
+    ride.y = place.y;
+    ride.heading = place.heading;
+    ride.speed = place.speed;
     if (!this.started) this.started = true;
     this.elapsed += dt;
-    const spawnElevation = this.hill.terrain.elevationAt(this.spawn.x, this.spawn.z);
-    this.maxDrop = Math.max(this.maxDrop, spawnElevation - this.ride.y);
     this.tuckAmount += (0 - this.tuckAmount) * ease(8, dt);
     this.lean += (0 - this.lean) * ease(8, dt);
-    this.recordReplay(dt);
+    this.recordReplay();
+    if (place.over) this.leaveLift(place.x, place.z, place.heading, true);
+    else this.updateLiftButton();
   }
 
-  private dismountLift(reachedTop: boolean): void {
-    const ride = this.onLift;
-    if (!ride) return;
-    this.onLift = null;
-    const p = pointAlongWithCum(ride.line, ride.cumulative, ride.s);
-    const s = this.hill.terrain.sample(p.x, p.z);
-    this.ride.place(p.x, p.z, Math.atan2(-s.slopeX, -s.slopeZ));
-    if (reachedTop) this.showToast(`${ride.liftName} — top`);
-    this.updateRunInfo(0);
+  /** Off the lift at the rider's own wish: at once where they stand, or from the air at the top. */
+  private dismountLift(): void {
+    const { onLift, ride } = this;
+    if (!onLift) return;
+    if (onLift.aloft(this.clock)) {
+      const { x, z, heading } = onLift.exit;
+      this.leaveLift(x, z, heading, true);
+    } else this.leaveLift(ride.pos.x, ride.pos.z, ride.heading, false);
     this.snapCamera();
     this.updateSkierTransform(0);
     this.hudTimerAccum = 1;
     this.updateHud(0);
   }
 
+  /** Puts the rider on the snow, with nothing left of the lift. */
+  private leaveLift(x: number, z: number, heading: number, top: boolean): void {
+    const lift = this.onLift;
+    if (!lift) return;
+    this.forgetLift();
+    this.ride.place(x, z, heading);
+    this.lastTrack = null;
+    if (top) this.showToast(`${lift.name}: top`);
+    this.updateRunInfo(0);
+  }
+
+  private forgetLift(): void {
+    this.onLift = null;
+    this.liftSeat = undefined;
+  }
+
   private toggleLieDown(force?: boolean): void {
     const next = force ?? !this.lying;
     if (next === this.lying) return;
-    if (next && !this.onLift && (!this.ride.grounded || this.ride.down > 0)) {
-      this.showToast('Land first');
+    if (next && (this.onLift?.aloft(this.clock) || (!this.onLift && (!this.ride.grounded || this.ride.down > 0)))) {
+      this.showToast(this.onLift ? 'Not up here' : 'Land first');
       return;
     }
     if (next) {
-      if (this.onLift) this.dismountLift(false);
-      if (this.replayMode) this.exitReplay(true);
+      if (this.onLift) this.dismountLift();
+      if (this.replayMode) this.exitReplay();
       this.lying = true;
       this.ride.place(this.ride.pos.x, this.ride.pos.z, this.ride.heading);
       this.boosting = false;
@@ -1373,14 +1597,10 @@ export class RideView {
 
   private toggleReplay(): void {
     if (this.replayMode) {
-      this.exitReplay(true);
-      this.showToast('Replay ended');
+      this.exitReplay();
       return;
     }
-    if (this.onLift) {
-      this.dismountLift(false);
-    }
-    if (this.replayFrames.length < 8) {
+    if (this.recording.count < 24) {
       this.showToast('Ride a little first to record a replay');
       return;
     }
@@ -1391,22 +1611,30 @@ export class RideView {
       elapsed: this.elapsed,
     };
     this.replayMode = true;
-    this.replayCursor = 0;
-    this.replayAccum = 0;
+    this.replayRate = 1;
+    this.pace = 1;
     this.lying = false;
     this.boosting = false;
     this.jumpCharging = false;
     this.jumpWindup = 0;
-    this.replayBanner.hidden = false;
-    this.replayBanner.textContent = this.touch ? 'Replay — tap Jump to exit' : 'Replay — press P to exit';
-    this.showToast(this.touch ? 'Replay' : 'Replay — P to exit');
+    this.audio.setBoost(false);
+    this.finishCard.hide();
+    this.rideCamera = this.cameraMode;
+    this.setCamera('beside');
+    this.replayBar.element.hidden = false;
+    this.root.classList.add('is-replaying');
+    this.replayPlaying = true;
+    this.seekReplay(Math.max(this.recording.start, this.recording.end - REPLAY_OPENS_S));
   }
 
-  private exitReplay(restore: boolean): void {
+  private exitReplay(): void {
     if (!this.replayMode) return;
+    this.leavePhoto();
     this.replayMode = false;
-    this.replayBanner.hidden = true;
-    if (restore && this.preReplay) {
+    this.replayBar.element.hidden = true;
+    this.root.classList.remove('is-replaying');
+    this.setCamera(this.rideCamera);
+    if (this.preReplay) {
       this.show(this.preReplay.moment);
       this.boost = this.preReplay.boost;
       this.maxDrop = this.preReplay.maxDrop;
@@ -1414,23 +1642,65 @@ export class RideView {
     }
     this.preReplay = null;
     this.replayMoment = null;
+    this.lastTrack = null;
+    this.stage.clearSnow();
+    this.picksUp = PICK_UP.from;
     this.updateSkierTransform(0);
     this.snapCamera();
     this.updateHud(0);
   }
 
-  private recordReplay(dt: number): void {
-    if (this.replayMode) return;
-    this.replayRecordTimer += dt;
-    if (this.replayRecordTimer < 1 / 12) return;
-    this.replayRecordTimer = 0;
-    this.replayFrames.push(this.moment());
-    if (this.replayFrames.length > 600) this.replayFrames.shift();
+  /** Plays or holds the replay; from the start again at its end. */
+  private playReplay(): void {
+    const atEnd = this.replayClock >= this.recording.end - 0.01;
+    this.replayPlaying = !this.replayPlaying;
+    if (this.replayPlaying && atEnd) this.seekReplay(this.recording.start);
+  }
+
+  private setReplayRate(rate: number): void {
+    this.replayRate = rate;
+    this.replayPlaying = true;
+  }
+
+  /** The replay's own keys; false for one that is not. */
+  private replayKey(code: string): boolean {
+    const rates: readonly number[] = REPLAY_RATES;
+    const faster = (by: number) => this.setReplayRate(rates[clamp(rates.indexOf(this.replayRate) + by, 0, rates.length - 1)]);
+    if (code === 'Space') this.playReplay();
+    else if (code === 'ArrowLeft') this.seekReplay(this.replayClock - REPLAY_STEP_S);
+    else if (code === 'ArrowRight') this.seekReplay(this.replayClock + REPLAY_STEP_S);
+    else if (code === 'ArrowUp') faster(1);
+    else if (code === 'ArrowDown') faster(-1);
+    else return false;
+    return true;
+  }
+
+  /** Moves the replay to another time: the rider is there at once, with no snow in the air or marks from before. */
+  private seekReplay(clock: number): void {
+    this.replayClock = clamp(clock, this.recording.start, this.recording.end);
+    const moment = this.recording.at(this.replayClock);
+    if (!moment) return;
+    this.replayMoment = moment;
+    this.show(moment);
+    this.lastTrack = null;
+    this.stage.clearSnow();
+    this.stage.clearTracks();
+    this.updateSkierTransform(0);
+    this.snapCamera();
+    this.updateCamera(1);
+    this.hudTimerAccum = 1;
+  }
+
+  private recordReplay(): void {
+    if (!this.replayMode) this.recording.add(this.clock, () => this.moment());
   }
 
   private moment(): Moment {
     const { ride } = this;
+    // The edge tells in the figure as the lean does: by how fast the rider is going.
+    const telling = clamp(ride.speed / 14, 0, 1);
     return {
+      clock: this.clock,
       x: ride.pos.x,
       y: ride.y,
       z: ride.pos.z,
@@ -1450,6 +1720,27 @@ export class RideView {
       grabbing: ride.grabbing,
       wing: this.abilities.wing.active > 0 && !this.onLift,
       suit: this.abilities.suit.active > 0 && !this.onLift,
+      windup: this.jumpCharging ? this.jumpWindup : 0,
+      bite: ride.bite * telling,
+      deep: ride.deep * telling,
+      weight: ride.load,
+      onRail: ride.rail !== null,
+      seat: this.liftSeat,
+      felt: this.felt,
+    };
+  }
+
+  /** Moves on what the body feels by `dt` seconds. */
+  private feel(dt: number): void {
+    const { ride, felt } = this;
+    const aloft = !ride.grounded && !ride.rail && !this.onLift;
+    this.felt = {
+      ...felt,
+      airTime: aloft ? felt.airTime + dt : 0,
+      airLeft: aloft ? this.airLeft() : 0,
+      landed: felt.landed + dt,
+      poled: felt.poled + dt,
+      brushed: felt.brushed + dt,
     };
   }
 
@@ -1459,45 +1750,58 @@ export class RideView {
     ride.pos = { x: m.x, z: m.z };
     Object.assign(ride, {
       y: m.y, vx: m.vx, vy: m.vy, vz: m.vz, heading: m.heading, spin: m.turned, pivot: 0, slide: m.slide,
-      plough: m.plough, push: m.push, down: m.down, grounded: m.grounded, backwards: m.backwards, grabbing: m.grabbing,
+      plough: m.plough, push: m.push, down: m.down, bite: m.bite, deep: m.deep, load: m.weight,
+      grounded: m.grounded, backwards: m.backwards, grabbing: m.grabbing,
       rail: null,
     });
     this.lean = m.lean;
     this.tuckAmount = m.tuck;
-  }
-
-  private applyReplayFrame(moment: Moment): void {
-    this.replayMoment = moment;
-    this.show(moment);
-    this.currentRun = 'Replay';
+    this.felt = m.felt;
   }
 
   private updateReplay(dt: number): void {
-    if (!this.replayMode) return;
-    const frames = this.replayFrames;
-    if (frames.length < 2) {
-      this.exitReplay(true);
+    const was = this.replayMoment;
+    const step = this.replayPlaying ? dt * this.replayRate : 0;
+    if (step > 0) {
+      this.replayClock = Math.min(this.recording.end, this.replayClock + step);
+      if (this.replayClock >= this.recording.end) this.replayPlaying = false;
+    }
+    const moment = this.recording.at(this.replayClock);
+    if (!moment) {
+      this.exitReplay();
       return;
     }
-    this.replayAccum += dt * 12;
-    while (this.replayAccum >= 1) {
-      this.replayAccum -= 1;
-      this.replayCursor += 1;
-      if (this.replayCursor >= frames.length - 1) {
-        this.applyReplayFrame(frames[frames.length - 1]);
-        this.exitReplay(false);
-        this.showToast('Replay ended');
-        return;
-      }
-    }
-    const i = Math.max(0, Math.min(frames.length - 2, Math.floor(this.replayCursor)));
-    const a = frames[i];
-    const b = frames[i + 1];
-    const t = clamp(this.replayCursor - i, 0, 1);
-    this.applyReplayFrame(between(a, b, t));
-    this.updateSkierTransform(0);
+    this.replayMoment = moment;
+    this.show(moment);
+    this.currentRun = 'Replay';
+    this.groomed = this.ground.surfaceAt(moment.x, moment.z).groomed;
+    if (step > 0) {
+      this.updateAir(step);
+      this.updateSpray(step);
+      if (was) this.relive(was.felt, moment.felt);
+      // In slow motion the snow is heard as if from slower.
+      this.hear(step, moment.tuck > 0.5);
+    } else this.audio.setMotion();
+    // Held still, the figure keeps the pose it has come to.
+    this.updateSkierTransform(Math.max(step, 1e-5));
     this.updateCamera(dt);
     this.updateHud(dt);
+  }
+
+  /** What the body felt between two moments of a replay, thrown up and heard again. */
+  private relive(was: Felt, now: Felt): void {
+    if (now.landed < was.landed && now.impact > 0) {
+      this.audio.land(now.impact);
+      this.thrown.land(now.impact, this.throwing());
+    }
+    if (now.poled < was.poled) {
+      this.audio.pole(now.pole);
+      this.thrown.pole(now.pole, this.throwing());
+    }
+    if (now.brushed < was.brushed) {
+      this.audio.brush(now.brush, 0.6, this.ride.speed);
+      this.thrown.bough(now.brush, 0.6, this.throwing());
+    }
   }
 
   private toggleClip(): void {
@@ -1523,7 +1827,7 @@ export class RideView {
       recorder.onstop = () => {
         const blob = new Blob(this.clipChunks, { type: mimeType });
         this.clipChunks = [];
-        this.downloadClip(blob);
+        saveFile(blob, `${this.hill.meta.id}-clip-${Date.now()}.webm`);
       };
       recorder.start();
       this.mediaRecorder = recorder;
@@ -1555,39 +1859,37 @@ export class RideView {
     if (announce) this.showToast('Clip saved');
   }
 
-  private downloadClip(blob: Blob): void {
-    try {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `hart-ski-clip-${Date.now()}.webm`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    } catch {
-      // ignore download errors
-    }
-  }
-
   // ---- physics & camera ----
 
   private readonly tick = (now: number): void => {
     if (!this.running) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
-    this.update(dt);
-    this.draw();
+    this.picksUp = Math.min(1, this.picksUp + (dt * (1 - PICK_UP.from)) / PICK_UP.seconds);
+    if (this.photo) {
+      this.movePhoto(dt);
+      // Drawn again only when something has changed: an engine left alone finishes its picture finer.
+      if (this.photoMoved) this.drawPhoto();
+      this.photoMoved = false;
+    } else {
+      this.update(dt * this.pace * this.picksUp);
+      this.draw(dt);
+    }
     this.watchFrameRate(now);
     this.rafId = requestAnimationFrame(this.tick);
   };
 
-  private draw(): void {
+  private draw(dt = 0): void {
+    this.aimCamera(dt);
     this.stage.draw({
-      eye: this.eye,
-      target: this.cameraTarget,
+      eye: this.seen.eye,
+      target: this.seen.target,
       rider: { x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z },
       riderInView: this.cameraMode !== 'first-person',
+      fovDegrees: this.lens,
+      clock: this.replayMoment?.clock ?? this.clock,
+      seat: this.replayMoment ? this.replayMoment.seat : this.liftSeat,
+      lamp: this.lamp(dt),
     });
   }
 
@@ -1614,7 +1916,7 @@ export class RideView {
 
   private update(dt: number): void {
     if (this.paused) {
-      this.audio.setMotion(0, true, false);
+      this.audio.setMotion();
       this.audio.setBoost(false);
       return;
     }
@@ -1622,6 +1924,8 @@ export class RideView {
       this.updateReplay(dt);
       return;
     }
+    this.updateAir(dt);
+    this.clock += dt;
     this.updateAbilities(dt);
 
     if (this.lying) {
@@ -1629,8 +1933,8 @@ export class RideView {
         this.toggleLieDown(false);
       }
       this.audio.setBoost(false);
-      this.audio.setMotion(0, true, false);
-      this.recordReplay(dt);
+      this.audio.setMotion({ wind: this.wind });
+      this.recordReplay();
       this.updateSkierTransform(dt);
       this.updateCamera(dt);
       this.updateHud(dt);
@@ -1640,7 +1944,8 @@ export class RideView {
     if (this.onLift) {
       this.updateLiftRide(dt);
       this.audio.setBoost(false);
-      this.audio.setMotion(this.ride.speed, false, true);
+      // Only a bar tows the rider over the snow; the rest is the wind going by.
+      this.audio.setMotion({ speed: this.ride.speed, contact: this.liftSeat?.kind === 'tow', wind: this.wind });
       this.updateSkierTransform(dt);
       this.updateCamera(dt);
       this.updateHud(dt);
@@ -1665,11 +1970,17 @@ export class RideView {
     if (this.jumpCharging) {
       if (ride.grounded || ride.rail) this.jumpWindup = Math.min(1, this.jumpWindup + dt / 0.45);
       else if (this.jumpWindup > 0) this.jumpWindup = Math.max(0, this.jumpWindup - dt);
+      // Still held as the lip comes: the legs fire by themselves, at the moment that sends the rider highest.
+      if (this.jumpWindup > 0.2 && ride.atLip) this.releaseJump();
     }
 
     const extras = { wing: this.abilities.wing.active > 0, suit: this.abilities.suit.active > 0 };
     for (const event of ride.step(dt, { ...input, boost: this.boosting }, extras)) this.onRideEvent(event);
     this.groomed = this.ground.surfaceAt(ride.pos.x, ride.pos.z).groomed;
+    for (const finish of this.runClock.step(dt, ride.pos, ride.speed, ride.gear, this.fair)) {
+      this.finishCard.show(finish);
+      if (finish.best) this.audio.trick();
+    }
 
     // Timer, score and drop tracking.
     if (!this.started && (this.ride.speed > 0.35 || !this.ride.grounded)) this.started = true;
@@ -1688,9 +1999,9 @@ export class RideView {
     this.tuckAmount += ((input.tuck && ride.down === 0 ? 1 : 0) - this.tuckAmount) * ease(8, dt);
     this.lean += (ride.edge * clamp(ride.speed / 14, 0, 1) - this.lean) * ease(9, dt);
 
-    const scrape = Math.max(Math.abs(ride.slide), ride.plough * 0.6, ride.down > 0 ? 0.8 : 0);
-    this.audio.setMotion(ride.speed, ride.grounded, !ride.grounded, scrape);
-    this.recordReplay(dt);
+    this.easeTime(dt, extras.wing || extras.suit);
+    this.hear(dt, input.tuck);
+    this.recordReplay();
     this.updateSkierTransform(dt);
     this.updateSpray(dt);
     this.updateCamera(dt);
@@ -1699,8 +2010,8 @@ export class RideView {
 
   private updateRunInfo(_dt: number): void {
     this.updateLiftButton();
-    if (this.onLift) {
-      this.currentRun = this.onLift.liftName;
+    if (this.onLift && !this.replayMode) {
+      this.currentRun = this.onLift.name;
       return;
     }
     if (this.lying) {
@@ -1732,6 +2043,7 @@ export class RideView {
 
   private updateSkierTransform(dt: number): void {
     const { ride } = this;
+    if (!this.replayMoment) this.feel(dt);
     const m = this.replayMoment ?? this.moment();
     let { slopeX, slopeZ } = this.ground.slopeAt(m.x, m.z);
     if (ride.rail) {
@@ -1743,14 +2055,14 @@ export class RideView {
     this.stage.poseRider(
       {
         ...m,
+        ...m.felt,
         normal: { x: -slopeX / steep, y: 1 / steep, z: -slopeZ / steep },
         speed: ride.speed,
         climb: m.vy,
         spin: m.turned,
         fallen: m.down > 0,
-        windup: this.jumpCharging ? this.jumpWindup : 0,
         lying: this.lying,
-        onLift: this.onLift !== null,
+        onLift: m.seat !== undefined,
       },
       dt,
     );
@@ -1764,7 +2076,8 @@ export class RideView {
     if (this.fields.follow(this.ride.pos.x, this.ride.pos.z)) this.stage.setField?.(this.fields.field);
     const here = { x: this.ride.pos.x, z: this.ride.pos.z, heading: this.ride.heading };
     const from = this.lastTrack;
-    this.lastTrack = this.ride.grounded || this.onLift ? here : null;
+    const { seat } = this.replayMoment ?? { seat: this.liftSeat };
+    this.lastTrack = this.ride.grounded && (!seat || seat.kind === 'tow') ? here : null;
     if (!from || !this.lastTrack || Math.hypot(here.x - from.x, here.z - from.z) < 0.02) {
       if (from) this.lastTrack = from;
       return;
@@ -1789,34 +2102,102 @@ export class RideView {
     }
   }
 
-  private updateSpray(dt: number): void {
-    this.stage.stepSnow(dt);
-    if (!this.ride.grounded || this.ride.speed < 2.5) return;
-    const powder = this.groomed < 0.5;
-    const carve = Math.abs(this.lean);
-    const across = this.ride.down > 0 ? 1 : Math.abs(this.ride.slide);
-    const scrape = across > 0.4;
-    const strength =
-      (across * 1.6 + this.ride.plough * 0.5 + carve * 0.75 * (1 - across) + (powder ? 0.45 : 0.06)) * Math.min(1, this.ride.speed / 14);
-    this.sprayTimer += strength * 190 * dt;
-    const fx = Math.sin(this.ride.heading);
-    const fz = Math.cos(this.ride.heading);
-    // Snow leaves from the outside of the turn.
-    const out = !scrape && carve > 0.1 ? -Math.sign(this.lean) : 0;
-    for (; this.sprayTimer >= 1; this.sprayTimer -= 1) {
-      const side = out || (Math.random() < 0.5 ? -1 : 1);
-      const along = (Math.random() - 0.7) * 1.1;
-      const kick = (0.6 + Math.random()) * (scrape ? 3.2 : 1.1 + carve * 2.4);
-      this.stage.throwSnow(
-        this.ride.pos.x + fx * along - fz * side * 0.14,
-        this.ride.y + 0.05,
-        this.ride.pos.z + fz * along + fx * side * 0.14,
-        fx * this.ride.speed * (scrape ? 0.75 : 0.35) - fz * side * kick,
-        0.5 + Math.random() * (scrape ? 2.6 : 1.5) * (0.5 + strength),
-        fz * this.ride.speed * (scrape ? 0.75 : 0.35) + fx * side * kick,
-        powder || scrape ? 0.3 : 0.12,
-      );
+  /** A best time is kept only under the ride's own physics. */
+  private get fair(): boolean {
+    const { gravityScale, dragScale, turnScale, boostStrength } = this.tuning;
+    return [gravityScale, dragScale, turnScale, boostStrength].every((v) => Math.abs(v - 1) < 1e-6);
+  }
+
+  /** Eases time down through a jump that will last, and back at the landing. */
+  private easeTime(dt: number, flying: boolean): void {
+    const { ride } = this;
+    const big = !ride.grounded && !ride.rail && !flying && this.airLeft() > (this.pace < 1 ? 0.12 : BIG_AIR.seconds);
+    this.pace += ((big ? BIG_AIR.time : 1) - this.pace) * ease(big ? 5 : 9, dt);
+    if (!big && this.pace > 0.995) this.pace = 1;
+  }
+
+  /** Seconds until the snow comes up to meet the rider, up to three. */
+  private airLeft(): number {
+    const { ride } = this;
+    const g = 9.81 * this.tuning.gravityScale;
+    for (let t = 0.1; t < 3; t += 0.1) {
+      const y = ride.y + ride.vy * t - (g * t * t) / 2;
+      if (y <= this.ground.heightAt(ride.pos.x + ride.vx * t, ride.pos.z + ride.vz * t)) return t;
     }
+    return 3;
+  }
+
+  /** Tells the sound what the snow, the turn and the trees are doing. */
+  private hear(dt: number, tuck: boolean): void {
+    const { ride } = this;
+    const turn = Math.atan2(Math.sin(this.headingWas - ride.heading), Math.cos(this.headingWas - ride.heading));
+    this.headingWas = ride.heading;
+    this.lateral += ((turn / Math.max(dt, 1e-3)) * ride.speed * (1 / 9.81) - this.lateral) * ease(12, dt);
+    const tree = this.ground.treeAt(ride.pos.x, ride.pos.z, PASS_M);
+    const dx = tree ? tree.x - ride.pos.x : 0;
+    const dz = tree ? tree.z - ride.pos.z : 0;
+    const away = Math.hypot(dx, dz);
+    this.forest += ((tree ? 1 - away / (PASS_M + 2) : 0) - this.forest) * ease(2, dt);
+    // Heard once, as it draws level.
+    if (tree && ride.speed > 7 && (this.passed?.x !== tree.x || this.passed.z !== tree.z) && dx * ride.vx + dz * ride.vz < 0) {
+      this.passed = { x: tree.x, z: tree.z };
+      const right = -dx * Math.cos(ride.heading) + dz * Math.sin(ride.heading);
+      this.audio.pass(Math.sign(right) || 1, 1 - away / PASS_M, ride.speed);
+      // The air of a rider going by fast shakes a breath of snow off the near side.
+      if (ride.speed > 12 && !tree.bare) this.thrown.bough(Math.sign(right) || 1, 0.35 * (1 - away / PASS_M), this.throwing(), Math.max(0.3, away - 1));
+    }
+    this.audio.setMotion({
+      speed: ride.speed,
+      contact: ride.grounded,
+      lateral: clamp(this.lateral, -2, 2),
+      skid: Math.max(Math.abs(ride.slide), ride.plough * 0.6, ride.down > 0 ? 0.8 : 0),
+      load: ride.grounded ? Math.hypot(ride.load, this.lateral) : 0,
+      powder: 1 - this.groomed,
+      tuck: tuck ? 1 : 0,
+      edge: ride.bite * (0.75 + 0.2 * ride.deep) * clamp(ride.speed / 12, 0, 1),
+      forest: this.forest,
+      wind: this.wind,
+    });
+  }
+
+  /** The rider as the snow knows them. */
+  private throwing(): Throwing {
+    const { ride } = this;
+    const { x, z } = ride.pos;
+    return {
+      x, y: ride.y, z,
+      heading: ride.heading, vx: ride.vx, vz: ride.vz, speed: ride.speed, bite: ride.bite, deep: ride.deep,
+      across: ride.down > 0 ? 1 : Math.abs(ride.slide), plough: ride.plough, powder: 1 - this.groomed,
+      halfM: ride.gear === 'skis' ? 0.85 : 0.75,
+    };
+  }
+
+  private updateSpray(dt: number): void {
+    const { ride } = this;
+    if (ride.grounded && !ride.rail) this.thrown.ride(dt, this.throwing());
+    if (ride.speed < 1 && ride.down <= 0) this.thrown.breathe(dt, this.throwing());
+  }
+
+  /** The snow in the air goes on falling whatever the rider does, and clear cold air glitters by day. */
+  private updateAir(dt: number): void {
+    const breeze = breezeAt(this.clock, this.conditions.weather);
+    this.wind = windOf(this.conditions) * (0.8 + 0.75 * breeze.gust);
+    this.shakeTrees(dt, breeze.gust);
+    if (this.glitters) this.thrown.glitter(dt, this.eye, this.ride.heading);
+    const { pos, y } = this.ride;
+    this.stage.stepSnow(dt, { eye: this.eye, to: { x: pos.x, y: y + 0.8, z: pos.z } }, breeze);
+  }
+
+  /** A gust lets the snow down off a tree here and there, ahead of the eye where it is seen. */
+  private shakeTrees(dt: number, gust: number): void {
+    this.shedWait -= dt * gust;
+    if (this.shedWait > 0) return;
+    this.shedWait = 0.25 + Math.random() * 0.6;
+    const { heading, pos } = this.ride;
+    const way = heading + (Math.random() - 0.5) * 1.7;
+    const far = 7 + Math.random() * 26;
+    const tree = this.ground.treeAt(pos.x + Math.sin(way) * far, pos.z + Math.cos(way) * far, 4);
+    if (tree && !tree.bare) this.thrown.shed({ ...tree, y: this.ground.heightAt(tree.x, tree.z) }, Math.atan2(pos.x - tree.x, pos.z - tree.z));
   }
 
   /** On an upright phone the rider would fill the screen, so the camera stands further back. */
@@ -1829,10 +2210,40 @@ export class RideView {
     const fz = Math.cos(this.ride.heading);
     const at: Point3 = { x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z };
     const tool = this.cameraMode;
+    const kind = (this.replayMoment ? this.replayMoment.seat : this.liftSeat)?.kind;
+    const hung = kind === 'chair' || kind === 'cabin' ? kind : null;
     /** A place `along` the way the rider faces and `up` from their feet. */
-    const place = (along: number, up: number): Point3 => ({ x: at.x + fx * along, y: at.y + up, z: at.z + fz * along });
+    const place = (along: number, up: number, right = 0): Point3 => ({
+      x: at.x + fx * along - fz * right,
+      y: at.y + up,
+      z: at.z + fz * along + fx * right,
+    });
 
-    if (tool === 'first-person') {
+    if (tool === 'beside') {
+      const shot = besideTheRun(this.recording, this.replayClock, {
+        open: (x, z) => this.ground.treeAt(x, z, 1.2) === null,
+        snowAt: (x, z) => this.snowAt({ x, y: 0, z }),
+      });
+      if (shot) {
+        moveTowards(this.eye, shot.eye, 1);
+        moveTowards(this.cameraTarget, shot.target, 1);
+        this.shotLens = shot.fovDegrees;
+      }
+    } else if (tool === 'round') {
+      const turn = this.replayClock * 0.3;
+      const away = 6.5 * this.standBack;
+      moveTowards(this.eye, { x: at.x + Math.sin(turn) * away, y: at.y + 2.2, z: at.z + Math.cos(turn) * away }, 1);
+      moveTowards(this.cameraTarget, { x: at.x, y: at.y + 1, z: at.z }, 1);
+    } else if (hung && tool !== 'first-person' && tool !== 'side' && tool !== 'front' && !this.controls.has('KeyV')) {
+      // Beside what carries the rider, on the side away from the towers: from straight behind it would hide them.
+      const [back, height, right] = tool === 'wide' ? [11, 4.2, 6] : tool === 'low' ? [3.4, 0.2, 2.6] : hung === 'cabin' ? [5.8, 2.5, 4.4] : [4, 2.4, 2.7];
+      const near = this.standBack;
+      moveTowards(this.eye, place(-back * near, height, right * near), ease(5, dt));
+      moveTowards(this.cameraTarget, place(3.5, 0.7), ease(7, dt));
+    } else if (tool === 'first-person' && hung) {
+      moveTowards(this.eye, place(0.12, 1.3), 1);
+      moveTowards(this.cameraTarget, place(14, 0.2), 1);
+    } else if (tool === 'first-person') {
       moveTowards(this.eye, place(0.45, 1.62), 1);
       moveTowards(this.cameraTarget, place(14, 1.25), 1);
     } else if (this.controls.has('KeyV') && !this.lying) {
@@ -1845,6 +2256,15 @@ export class RideView {
       const height = 5.6 + this.ride.speed * 0.04;
       moveTowards(this.eye, place(-back, height), ease(3.4, dt));
       moveTowards(this.cameraTarget, place(4.5, 1.2), ease(5, dt));
+    } else if (tool === 'low') {
+      moveTowards(this.eye, place(-2.6 * this.standBack, 0.5, 0.5), ease(8, dt));
+      moveTowards(this.cameraTarget, place(5, 1), ease(9, dt));
+    } else if (tool === 'side') {
+      moveTowards(this.eye, place(0.4, 1.5, 5.6 * this.standBack), ease(6, dt));
+      moveTowards(this.cameraTarget, place(0.4, 0.95), ease(10, dt));
+    } else if (tool === 'front') {
+      moveTowards(this.eye, place(6.4 * this.standBack, 1.9), ease(6, dt));
+      moveTowards(this.cameraTarget, place(0, 1), ease(10, dt));
     } else {
       const back = (3.35 + this.ride.speed * 0.045) * this.standBack;
       const height = (1.58 + this.ride.speed * 0.02) * this.standBack;
@@ -1856,8 +2276,44 @@ export class RideView {
 
   private keepCameraAboveSnow(): void {
     const { eye } = this;
-    const snow = this.hill.land.elevationAt(eye.x, eye.z) + shapedHeight(this.shapes, eye.x, eye.z);
-    eye.y = Math.max(eye.y, snow + 0.7);
+    eye.y = Math.max(eye.y, this.snowAt(eye) + (this.cameraMode === 'low' ? 0.3 : 0.7));
+  }
+
+  private snowAt({ x, z }: Point3): number {
+    return this.hill.land.elevationAt(x, z) + shapedHeight(this.shapes, x, z);
+  }
+
+  /** Turns the camera by where the player is looking, and opens the lens with speed. */
+  private aimCamera(dt: number): void {
+    this.controls.easeLook(dt);
+    const { yaw, pitch } = this.controls.look;
+    const { eye, target } = this.seen;
+    Object.assign(eye, this.eye);
+    Object.assign(target, this.cameraTarget);
+    if (yaw !== 0 || pitch !== 0) {
+      // First person turns the head; every other view goes round the rider.
+      const inside = this.cameraMode === 'first-person';
+      const about = inside ? this.eye : { x: this.ride.pos.x, y: this.ride.y + 1, z: this.ride.pos.z };
+      const turned = inside ? target : eye;
+      const dx = turned.x - about.x;
+      const dz = turned.z - about.z;
+      const flat = Math.hypot(dx, dz);
+      const far = Math.hypot(flat, turned.y - about.y);
+      const up = clamp(Math.atan2(turned.y - about.y, flat) + (inside ? -pitch : pitch), -1.2, 1.3);
+      const round = Math.atan2(dx, dz) + yaw;
+      turned.x = about.x + Math.sin(round) * Math.cos(up) * far;
+      turned.y = about.y + Math.sin(up) * far;
+      turned.z = about.z + Math.cos(round) * Math.cos(up) * far;
+      if (!inside) {
+        const look = clamp((Math.abs(yaw) + Math.abs(pitch)) / 0.5, 0, 1);
+        moveTowards(target, about, look);
+        eye.y = Math.max(eye.y, this.snowAt(eye) + 0.3);
+      }
+    }
+    const { degrees, from, to } = SPEED_LENS;
+    const share = this.steadyLens ? 0 : clamp((this.ride.speed - from) / (to - from), 0, 1);
+    if (this.shotLens !== null) this.lens = this.shotLens;
+    else this.lens += (RIDE_LENS.verticalFovDegrees + degrees * share - this.lens) * ease(2.5, dt);
   }
 
   private snapCamera(): void {
@@ -1887,6 +2343,7 @@ export class RideView {
     this.hudTimerAccum = 0;
     this.hudSpeed.textContent = String(Math.round(this.ride.speed * 3.6));
     this.hudTimer.textContent = formatTimer(this.elapsed);
+    this.showRunTime();
     this.hudAltitude.textContent = `${Math.round(this.ride.y)} m`;
     this.hudDrop.textContent = `${Math.round(Math.max(0, this.maxDrop))} m`;
     this.hudScore.textContent = String(this.score);
@@ -1902,6 +2359,28 @@ export class RideView {
       this.minimapTimer = 0.06;
       this.drawMinimap();
     }
+  }
+
+  /** The run's own clock under the ride's, with the gap to the best at the same place; and the replay's line. */
+  private showRunTime(): void {
+    if (this.replayMode) {
+      const { start, end } = this.recording;
+      this.replayBar.show({
+        share: (this.replayClock - start) / Math.max(0.01, end - start),
+        seconds: this.replayClock - start,
+        total: end - start,
+        playing: this.replayPlaying,
+        rate: this.replayRate,
+        camera: CAMERA_NAMES[this.cameraMode],
+      });
+      return;
+    }
+    const now = this.runClock.underWay(this.ride.gear);
+    this.hudRunTime.hidden = now === null;
+    if (!now) return;
+    this.hudRunTime.textContent = now.gap === null ? `Run ${formatTimer(now.seconds)}` : `Run ${formatTimer(now.seconds)}  ${formatGap(now.gap)}`;
+    this.hudRunTime.classList.toggle('is-ahead', now.gap !== null && now.gap < -0.05);
+    this.hudRunTime.classList.toggle('is-behind', now.gap !== null && now.gap > 0.05);
   }
 
   private updateAbilityHud(): void {
@@ -1979,6 +2458,18 @@ export class RideView {
       this.minimapStill.width / dpr,
       this.minimapStill.height / dpr,
     );
+    // Where the best time down this run was by now.
+    const best = this.replayMode ? null : this.runClock.underWay(this.ride.gear);
+    if (best?.bestShare != null) {
+      const at = placeDown(best.run.local, best.bestShare);
+      ctx.beginPath();
+      ctx.arc(at.x * scale - pos.x * scale, at.z * scale - pos.z * scale, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#2f7f8c';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+    }
     ctx.restore();
 
     // What lies ahead of the rider.
@@ -2063,6 +2554,7 @@ export class RideView {
     if (width <= 1 || height <= 1) return;
     this.aspect = width / height;
     this.stage.resize(width, height, this.pixelRatio);
+    this.photoMoved = true;
     if (!this.running && this.active) this.draw();
   }
 
@@ -2099,47 +2591,4 @@ export class RideView {
       replay: this.replayMode,
     };
   }
-}
-
-/** The moment a share `t` of the way from one recorded moment to the next. */
-function between(a: Moment, b: Moment, t: number): Moment {
-  // Counters that wrap or reset between two moments hold still instead of unwinding.
-  const mix = (from: number, to: number, reset = Infinity) => (Math.abs(to - from) > reset ? from : from + (to - from) * t);
-  return {
-    ...a,
-    x: mix(a.x, b.x),
-    y: mix(a.y, b.y),
-    z: mix(a.z, b.z),
-    vx: mix(a.vx, b.vx),
-    vy: mix(a.vy, b.vy),
-    vz: mix(a.vz, b.vz),
-    heading: mix(a.heading, b.heading, 2),
-    turned: mix(a.turned, b.turned, 2),
-    slide: mix(a.slide, b.slide),
-    plough: mix(a.plough, b.plough),
-    push: mix(a.push, b.push, 0.5),
-    lean: mix(a.lean, b.lean),
-    tuck: mix(a.tuck, b.tuck),
-  };
-}
-
-function resampleLine(line: Vec2[], step: number): Vec2[] {
-  if (line.length < 2) return [...line];
-  const out: Vec2[] = [];
-  let carry = 0;
-  for (let i = 1; i < line.length; i++) {
-    const a = line[i - 1];
-    const b = line[i];
-    const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-    if (segLen <= 1e-6) continue;
-    let d = carry;
-    while (d < segLen) {
-      const t = d / segLen;
-      out.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
-      d += step;
-    }
-    carry = d - segLen;
-  }
-  out.push(line[line.length - 1]);
-  return out;
 }

@@ -471,10 +471,10 @@ async function main() {
 
     await page.keyboard.press('KeyP');
     await page.waitForTimeout(180);
-    check(await page.locator('.ride-replay-banner').isVisible(), 'replay mode starts with P');
+    check(await page.locator('.ride-replay-bar').isVisible(), 'replay mode starts with P');
     await page.keyboard.press('KeyP');
     await page.waitForTimeout(120);
-    check(await page.locator('.ride-replay-banner').isHidden(), 'replay mode exits with P');
+    check(await page.locator('.ride-replay-bar').isHidden(), 'replay mode exits with P');
 
     await page.keyboard.press('KeyY');
     await page.waitForTimeout(300);

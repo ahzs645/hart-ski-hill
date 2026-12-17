@@ -4,7 +4,7 @@ import { Vector3 } from 'three';
 import { decodeTrees, Land, SEAM_M, Surroundings } from '../../terrain/surroundings';
 import { Terrain } from '../../terrain/terrain';
 import type { HillMeta } from '../../hill/types';
-import { solveJoint } from '../rider';
+import { bendLimb } from '../figure/skeleton';
 import { groomingOf } from '../../hill/grooming';
 import { buildRunField, surfaceIn } from './runField';
 import { kicker, mogulField, shapedHeight } from './snowShapes';
@@ -144,7 +144,7 @@ describe('joints', () => {
   it('keeps both bones at length and bends the way it is told', () => {
     const hip = new Vector3(0, 1, 0);
     const foot = new Vector3(0, 0.4, 0);
-    const knee = solveJoint(hip, foot, 0.43, 0.43, new Vector3(0, 0, 1));
+    const knee = bendLimb(hip, foot, 0.43, 0.43, new Vector3(0, 0, 1)).joint;
     expect(knee.distanceTo(hip)).toBeCloseTo(0.43);
     expect(knee.distanceTo(foot)).toBeCloseTo(0.43);
     expect(knee.z).toBeGreaterThan(0.2);
@@ -152,7 +152,7 @@ describe('joints', () => {
 
   it('pulls in a target that is out of reach', () => {
     const hand = new Vector3(5, 0, 0);
-    solveJoint(new Vector3(), hand, 0.3, 0.3, new Vector3(0, 1, 0));
+    bendLimb(new Vector3(), hand, 0.3, 0.3, new Vector3(0, 1, 0));
     expect(hand.length()).toBeCloseTo(0.6, 2);
   });
 });

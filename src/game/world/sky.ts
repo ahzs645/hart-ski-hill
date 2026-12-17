@@ -50,7 +50,7 @@ export function createSky(radius: number, atmosphere = new Atmosphere()): THREE.
         float streak = noise(p * vec2(1.1, 5.0)) * 0.6 + noise(p * vec2(2.7, 13.0) + 4.0) * 0.4;
         float cloud = smoothstep(0.6, 0.85, streak) * smoothstep(0.03, 0.14, up) * (1.0 - smoothstep(0.45, 0.8, up));
         // Under full cloud the streaks are lost in it; at night they are not lit.
-        c = mix(c, mix(vec3(0.95, 0.72, 0.74), vec3(1.25, 0.95, 0.72), side * side) * uDay, cloud * 0.4 * (1.0 - uCloud));
+        c = mix(c, mix(vec3(0.95, 0.72, 0.74), vec3(1.25, 0.95, 0.72), side * side) * uDay, cloud * 0.4 * (1.0 - uCloud) * uDay);
         c += vec3(1.0, 0.62, 0.34) * (pow(sun, 10.0) * 0.28 + pow(sun, 70.0) * 0.55) * uSunShow;
         c += vec3(1.0, 0.86, 0.62) * (pow(sun, 900.0) * 3.0 + smoothstep(0.99965, 0.9999, sun) * 14.0) * uSunShow;
         // By night uSun is the moon's place: a pale disc and a faint glow round it.

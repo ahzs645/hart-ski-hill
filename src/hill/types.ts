@@ -201,6 +201,15 @@ export interface LiftInfo {
   riseM: number;
   startElevation: number;
   endElevation: number;
+  /**
+   * How the lift runs, where it is known: seats in a chair or cabin, people carried an hour, and minutes to the top.
+   * What is missing is taken from the usual lift of its kind (`game/world/lifts/liftLine.ts`).
+   */
+  seats?: number;
+  perHour?: number;
+  rideMinutes?: number;
+  /** The outline of the station building at each end, in local metres. */
+  stations?: { bottom?: Vec2[]; top?: Vec2[] };
 }
 
 export interface BoundaryInfo {

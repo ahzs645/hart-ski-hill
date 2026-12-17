@@ -11,7 +11,9 @@ import type { HillTree } from '../terrain/surroundings';
 import type { Gear } from './rider';
 import type { Rail } from './riding';
 import type { RunField, RunFields } from './world/runField';
+import type { LiftLine } from './world/lifts/liftLine';
 import type { SnowShape } from './world/snowShapes';
+import type { Sight, SnowKind } from './world/sprayPuffs';
 
 /**
  * Where the ride's light comes from: a low morning sun (`world/light.ts` says why), degrees. The
@@ -44,7 +46,18 @@ export interface RideConditions {
    * cloud. Absent: no moon, and night is lit by the sky alone.
    */
   moon?: { azimuthDegrees: number; elevationDegrees: number; strength: number };
+  /**
+   * Which stars are over the hill: the right ascension due south, and how far north the hill is, degrees
+   * (`world/nightSky.ts`). Absent: a night without stars.
+   */
+  stars?: { siderealDegrees: number; latitudeDegrees: number };
 }
+
+/**
+ * The rider's headlamp: its colour (linear), how far it reaches, half the width of its beam, and the sun's height under
+ * which the rider has it on unless they say otherwise.
+ */
+export const RIDE_LAMP = { colour: [1, 0.86, 0.68] as LinearRgb, reachM: 90, halfAngleDegrees: 36, onBelowDegrees: -2 } as const;
 
 /** An sRGB colour (`#rrggbb`) as linear numbers, as three.js reads one. */
 export function linearRgb(hex: string): LinearRgb {
@@ -91,6 +104,20 @@ export interface RideWorld {
   /** The trees clear of the runs and lifts, at the height they are drawn and hit. */
   trees: HillTree[];
   rails: Rail[];
+  /** The lifts, as worked out from the map: where they stand, and what moves along them at a moment of the clock. */
+  lifts: LiftLine[];
+}
+
+/** How a rider on a lift is carried, and by which of its chairs, cabins or bars (`LiftLine.carrier`). */
+export interface LiftSeat {
+  /** `stand`: on their own feet, waiting, gliding clear or on a belt. */
+  kind: 'stand' | 'chair' | 'cabin' | 'tow';
+  /** Its place in `RideWorld.lifts`. */
+  lift: number;
+  /** -1 for none. */
+  carrier: number;
+  /** A chair's safety bar: 0 up to 1 down. */
+  bar: number;
 }
 
 /** The rider at one moment, as the figure is posed from it. */
@@ -119,6 +146,30 @@ export interface RiderPose {
   suit: boolean;
   lying: boolean;
   onLift: boolean;
+  /** How the lift carries them; towed when absent. */
+  seat?: LiftSeat;
+  /** The edge in the snow, on the scale of `lean`, which it follows; `lean` when absent. */
+  bite?: number;
+  /** Edges driven over inside a turn, 0 to 1. */
+  deep?: number;
+  /** What the legs carry, in body weights; 1 when absent. */
+  weight?: number;
+  /** On a rail. */
+  onRail?: boolean;
+  /** Seconds since the rider left the snow, and until they meet it again; while off it. */
+  airTime?: number;
+  airLeft?: number;
+  /** How fast the rider last met the snow, m/s across it, and how many seconds ago. */
+  impact?: number;
+  landed?: number;
+  /** Seconds left down in the snow after a fall. */
+  down?: number;
+  /** The pole last touched at a change of edges (-1 left, 1 right) and how many seconds ago. */
+  pole?: number;
+  poled?: number;
+  /** Branches last brushed, on which side, and how many seconds ago. */
+  brush?: number;
+  brushed?: number;
 }
 
 /** One frame's view. The camera looks from `eye` at `target` and is never rolled. */
@@ -129,6 +180,17 @@ export interface RideViewpoint {
   rider: Point3;
   /** False in first person, when nothing can stand between the camera and the rider. */
   riderInView: boolean;
+  /** The lens as it opens with speed, degrees; a renderer for which a new lens is costly keeps `RIDE_LENS`. */
+  fovDegrees?: number;
+  /**
+   * The ride's clock at this moment, seconds: what moves by itself on the hill (a lift's chairs) stands where the clock
+   * puts it, so a replay shows it where it was. It stops when the ride is paused.
+   */
+  clock?: number;
+  /** The rider's place on a lift, while on one. */
+  seat?: LiftSeat;
+  /** The rider's headlamp when it is on: where it is, and the way it points (a unit vector). */
+  lamp?: { at: Point3; toward: Point3 };
 }
 
 export interface RideRendererSetup {
@@ -156,10 +218,10 @@ export interface RideRenderer {
   /** Presses a mark from `a` to `b`, `halfWidthM` to each side. */
   pressTrack(ax: number, az: number, bx: number, bz: number, halfWidthM: number, depth: number): void;
   clearTracks(): void;
-  /** Throws one puff of snow from a place at a speed, metres a second. */
-  throwSnow(x: number, y: number, z: number, vx: number, vy: number, vz: number, sizeM: number): void;
-  /** Moves the snow in the air on by `dt` seconds. */
-  stepSnow(dt: number): void;
+  /** Throws one bit of snow from a place at a speed, metres a second: a puff of the fine part, or the `kind` said. */
+  throwSnow(x: number, y: number, z: number, vx: number, vy: number, vz: number, sizeM: number, kind?: SnowKind): void;
+  /** Moves the snow in the air on by `dt` seconds, its mist thin along `sight`. */
+  stepSnow(dt: number, sight?: Sight, wind?: { x: number; z: number }): void;
   clearSnow(): void;
   draw(view: RideViewpoint): void;
   resize(width: number, height: number, pixelRatio: number): void;

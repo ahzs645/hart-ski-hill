@@ -216,7 +216,9 @@ export class PostPipeline {
         vec3 haze = mix(uHaze, uHorizon, side * side);
         float amount = 1.0 - exp(-pow(far / uHazeM, 1.25));
         c = mix(c, haze, amount * solid * 0.96);
-        c += texture2D(tRays, vUv).rgb * vec3(1.0, 0.78, 0.56) * uRays;
+        // The rays are lit air, so what stands close has little of them in front of it: the rider keeps their colours.
+        float air = mix(1.0, 0.1 + 0.9 * (1.0 - exp(-far / 90.0)), solid);
+        c += texture2D(tRays, vUv).rgb * vec3(1.0, 0.78, 0.56) * uRays * air;
         c += texture2D(tGlow, vUv).rgb * 0.09;
         gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>

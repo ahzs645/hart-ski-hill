@@ -1,12 +1,16 @@
 /**
  * What the player is asking for, from keys or from thumbs. On a touch screen the left
  * thumb steers from wherever it lands (push up to tuck, down to brake) and the right
- * one has Jump, Boost and Grab.
+ * one has Jump, Boost and Grab. Dragging the view itself looks around.
  */
 
 import type { RideInput } from './riding';
 
 const STICK_PX = 58;
+/** Looking around: radians a pixel of drag, how far up and down, and how long a look is kept once let go, seconds. */
+const LOOK_RATE = 0.006;
+const LOOK_PITCH = [-0.35, 0.9] as const;
+const LOOK_KEPT_S = 0.8;
 
 export interface ControlHandlers {
   onJumpDown: () => void;
@@ -33,6 +37,11 @@ export class RideControls {
   private origin = { x: 0, y: 0 };
   private thumb = { steer: 0, tuck: false, brake: false };
   private readonly held = new Map<string, number>();
+  /** Where the player is looking away from the camera's own view: round, and up over the rider. */
+  readonly look = { yaw: 0, pitch: 0 };
+  private lookPointer: number | null = null;
+  private lookFrom = { x: 0, y: 0 };
+  private lookIdle = Infinity;
 
   constructor(root: HTMLElement, handlers: ControlHandlers) {
     this.handlers = handlers;
@@ -62,6 +71,9 @@ export class RideControls {
       button.addEventListener('contextmenu', (event) => event.preventDefault());
     });
     root.addEventListener('pointerdown', (event) => this.setTouch(event.pointerType === 'touch'), { capture: true });
+    root.addEventListener('pointerdown', this.lookDown);
+    root.addEventListener('pointermove', this.lookMove);
+    for (const end of ['pointerup', 'pointercancel'] as const) root.addEventListener(end, this.lookUp);
     this.setTouch(window.matchMedia('(pointer: coarse)').matches);
   }
 
@@ -70,6 +82,37 @@ export class RideControls {
     if (touch === this.touch) return;
     this.touch = touch;
     this.handlers.onTouchChange(touch);
+  }
+
+  private readonly lookDown = (event: PointerEvent): void => {
+    const target = event.target as HTMLElement;
+    if (this.lookPointer !== null || target.closest('button, input, select, label, a, .touch-zone, .ride-pause, .ride-tuner')) return;
+    this.lookPointer = event.pointerId;
+    this.lookFrom = { x: event.clientX, y: event.clientY };
+  };
+
+  private readonly lookMove = (event: PointerEvent): void => {
+    if (event.pointerId !== this.lookPointer) return;
+    this.look.yaw -= (event.clientX - this.lookFrom.x) * LOOK_RATE;
+    this.look.pitch = Math.max(LOOK_PITCH[0], Math.min(LOOK_PITCH[1], this.look.pitch + (event.clientY - this.lookFrom.y) * LOOK_RATE));
+    this.lookFrom = { x: event.clientX, y: event.clientY };
+    this.lookIdle = 0;
+  };
+
+  private readonly lookUp = (event: PointerEvent): void => {
+    if (event.pointerId === this.lookPointer) this.lookPointer = null;
+  };
+
+  /** Lets a look go back to the camera's own view a moment after the drag ends. */
+  easeLook(dt: number): void {
+    if (this.lookPointer !== null) return;
+    this.lookIdle += dt;
+    if (this.lookIdle < LOOK_KEPT_S) return;
+    // The short way round.
+    this.look.yaw = Math.atan2(Math.sin(this.look.yaw), Math.cos(this.look.yaw));
+    const left = Math.exp(-5 * dt);
+    this.look.yaw = Math.abs(this.look.yaw) < 1e-3 ? 0 : this.look.yaw * left;
+    this.look.pitch = Math.abs(this.look.pitch) < 1e-3 ? 0 : this.look.pitch * left;
   }
 
   private readonly stickDown = (event: PointerEvent): void => {
@@ -121,6 +164,7 @@ export class RideControls {
 
   clear(): void {
     this.keys.clear();
+    this.lookPointer = null;
     this.held.clear();
     this.root.querySelectorAll('[data-touch].is-held').forEach((button) => button.classList.remove('is-held'));
     this.centreStick();

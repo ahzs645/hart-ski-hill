@@ -216,9 +216,105 @@ describe('riding', () => {
   });
 
   it('hits a tree hard enough to fall only at speed', () => {
-    const tree = { treeAt: (x: number, z: number) => (Math.hypot(x, z - 12) < 1 ? { x: 0.1, z: 12, reach: 1 } : null) };
+    const tree = { treeAt: (x: number, z: number) => (Math.hypot(x, z - 12) < 1 ? { x: 0.1, z: 12, reach: 1, heightM: 12, bare: false } : null) };
     expect(go(rider('skis', slope(0, tree), 12), 2)).toContainEqual({ type: 'fall', cause: 'tree' });
     expect(types(go(rider('skis', slope(0, tree), 5), 4))).not.toContain('fall');
+  });
+
+  it('bites into the snow after the body goes over, later in powder than on a hard run', () => {
+    const bitten = (groomed: number) => {
+      const ride = rider('skis', slope(0.15, { surfaceAt: () => ({ groomed, firm: groomed }) }), 14);
+      let t = 0;
+      while (ride.bite < 0.8 && t < 2) {
+        go(ride, 1 / 60, { steer: 1 });
+        t += 1 / 60;
+      }
+      return t;
+    };
+    expect(bitten(1)).toBeLessThan(0.3);
+    expect(bitten(0)).toBeGreaterThan(bitten(1) + 0.15);
+  });
+
+  it.each<Gear>(['board', 'skis'])('turns tighter with the edges driven over inside a turn, and still brakes if held (%s)', (gear) => {
+    const turn = (brake: boolean, seconds: number) => {
+      const ride = rider(gear, slope(0), 16);
+      go(ride, 0.5, { steer: 1 });
+      const from = ride.heading;
+      go(ride, seconds, { steer: 1, brake });
+      return { turned: from - ride.heading, ride };
+    };
+    const driven = turn(true, 0.9);
+    expect(driven.ride.deep).toBeGreaterThan(0.9);
+    expect(driven.ride.slide).toBe(0);
+    expect(driven.turned).toBeGreaterThan(turn(false, 0.9).turned * 1.15);
+    // Held on past the turn it is a stop.
+    expect(turn(true, 4).ride.speed).toBeLessThan(2);
+  });
+
+  it('touches a pole at each change of edge on skis, on the side of the new turn, and none on a board', () => {
+    const poles = (gear: Gear) => {
+      const ride = rider(gear, slope(0.12), 9);
+      const events: RideEvent[] = [];
+      for (let k = 0; k < 6; k++) events.push(...go(ride, 0.8, { steer: k % 2 ? -0.8 : 0.8 }));
+      return events.flatMap((e) => (e.type === 'pole' ? [e.side] : []));
+    };
+    expect(poles('skis')).toEqual([-1, 1, -1, 1, -1]);
+    expect(poles('board')).toEqual([]);
+  });
+
+  it('knows the lip of a jump before it, and not a roll or the flat', () => {
+    const lip = (height: (z: number) => number, speed: number) => {
+      const ride = rider('skis', profile(height), speed);
+      let at = -1;
+      for (let i = 0; i < 240 && at < 0 && ride.grounded; i++) {
+        go(ride, 1 / 60);
+        if (ride.atLip) at = ride.pos.z;
+      }
+      return at;
+    };
+    const kicker = (z: number) => (z < 20 ? Math.max(0, z - 12) * 0.3 : 0);
+    const at = lip(kicker, 12);
+    expect(at).toBeGreaterThan(17);
+    expect(at).toBeLessThan(20);
+    expect(lip(() => 0, 12)).toBe(-1);
+    expect(lip((z) => Math.cos(z / 12) * 1.2, 8)).toBe(-1);
+  });
+
+  it('loses more speed the harder it lands', () => {
+    const landing = (up: number) => {
+      const ride = rider('skis', slope(0), 12);
+      ride.jump(up);
+      for (let i = 0; i < 200; i++) {
+        const before = ride.speed;
+        const land = go(ride, 1 / 60).find((e) => e.type === 'land');
+        if (land?.type === 'land') return { impact: land.impact, lost: before - ride.speed };
+      }
+      throw new Error('It never landed');
+    };
+    const small = landing(2);
+    const big = landing(7);
+    expect(small.impact).toBeCloseTo(2, 0);
+    expect(big.impact).toBeCloseTo(7, 0);
+    expect(big.lost).toBeGreaterThan(small.lost + 0.5);
+  });
+
+  it('is slowed by branches it brushes, and works its way round a trunk it stops against', () => {
+    const at = { x: 0, z: 12, reach: 0.6, heightM: 12, bare: false };
+    const near = (x: number, z: number, margin = 0) => (Math.hypot(x - at.x, z - at.z) < at.reach + margin ? at : null);
+    const past = rider('skis', slope(0, { treeAt: near }), 8);
+    past.pos.x = 1.1;
+    const brushes = go(past, 3).filter((e) => e.type === 'brush');
+    expect(brushes.length).toBeGreaterThan(0);
+    // Going towards +z with the tree to the smaller x: it is on the right.
+    expect(brushes[0]).toMatchObject({ side: 1 });
+    const free = rider('skis', slope(0), 8);
+    go(free, 3);
+    expect(past.speed).toBeLessThan(free.speed);
+
+    const stuck = rider('skis', slope(0.2, { treeAt: near }), 1);
+    stuck.pos = { x: 0.02, z: 11.3 };
+    go(stuck, 8);
+    expect(stuck.pos.z).toBeGreaterThan(14);
   });
 
   it('rides a rail from a jump, turned across it or not, and comes off its end', () => {

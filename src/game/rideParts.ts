@@ -12,13 +12,19 @@
 import * as THREE from 'three';
 import type { Hill } from '../hill/loadHill';
 import { ROUTE_COLOR } from '../map/mapRenderer';
+import { clothes, piecesOf, type Piece } from './figure/clothes';
 import { Rider, type Gear } from './rider';
-import type { Point3, RiderPose, RideWorld } from './rideRenderer';
+import type { Point3, RiderPose, RideViewpoint, RideWorld } from './rideRenderer';
+import { createFurniture } from './world/furniture';
 import { shapedSnow, type Surface } from './world/ground';
-import { createHouses, createLifts, createRunFurniture, houseFootprints } from './world/village';
+import { hang, modelOf, riddenFrames, riddenModels } from './world/lifts/carriers';
+import type { Carrier, LiftLine } from './world/lifts/liftLine';
+import { createLifts } from './world/lifts/lifts';
+import { painted } from './world/lifts/shapes';
+import { createHouses, createRunFurniture, houseFootprints } from './world/village';
 
 export { clearTrees } from './world/forest';
-export { SprayPuffs, SPRAY_PUFFS } from './world/sprayPuffs';
+export { SprayPuffs, SPRAY_PUFFS, type SnowKind } from './world/sprayPuffs';
 
 /** A mesh as numbers. */
 export interface PlainMesh {
@@ -35,7 +41,7 @@ export interface PlainMesh {
   instances?: Float32Array;
   /** Drawn in its own colour, without light or shadow. */
   unlit?: true;
-  /** Its vertices move each pose (the wingsuit's cloth): new positions come from `RiderFigure.shapes`. */
+  /** Its vertices move each pose (the rider's clothes, the wingsuit's cloth): new positions come from `RiderFigure.shapes`. */
   reshaped?: true;
   /** 0 to 1. */
   roughness?: number;
@@ -43,6 +49,8 @@ export interface PlainMesh {
 
 /** How thick a line is drawn as a solid, metres across. */
 const CABLE_M = 0.05;
+/** A lift's rope, thicker than it is: an engine does not widen it with distance, and at its true size it breaks up past one tower. */
+const HAUL_ROPE_M = 0.11;
 const CORD_M = 0.012;
 
 type Coloured = THREE.Material & { color?: THREE.Color; roughness?: number; vertexColors?: boolean };
@@ -181,6 +189,9 @@ function shown(object: THREE.Object3D, root: THREE.Object3D): boolean {
   return true;
 }
 
+/** The rider's meshes whose vertices move with the pose, by name: `RiderFigure` gives these as shapes. */
+const RESHAPED = new Set(['clothes', 'wingsuit']);
+
 interface Part {
   object: THREE.Object3D;
   mesh: Omit<PlainMesh, 'id'>;
@@ -196,7 +207,7 @@ function partsOf(root: THREE.Object3D, local: boolean, lineWidthM: number): Part
   root.updateMatrixWorld(true);
   const parts: Part[] = [];
   root.traverse((object) => {
-    if (object.name === 'wingsuit' || (!local && !shown(object, root))) return;
+    if ((local && RESHAPED.has(object.name)) || (!local && !shown(object, root))) return;
     if (object instanceof THREE.InstancedMesh) {
       if (local) throw new Error('A moving part cannot be instanced.');
       const material = materialOf(object);
@@ -246,15 +257,16 @@ function fromSurface(surface: Surface, id: string): PlainMesh {
 }
 
 /**
- * What stands still on the ride, apart from the ground and the trees: the houses, the lifts (masts,
- * arms, bars, wheels, huts and cables), the marker poles, bunting and park rails along the runs, and
+ * What stands still on the ride, apart from the ground and the trees: the houses, the lifts (towers,
+ * stations and ropes; what moves along them is `LiftCarriers`), the marker poles, bunting and park rails along the runs, the signs, racks and the like about the stations, and
  * the shaped snow of the jumps and moguls. In the hill's frame.
  */
-export function rideScenery(hill: Hill, world: Pick<RideWorld, 'shapes'>): PlainMesh[] {
+export function rideScenery(hill: Hill, world: Pick<RideWorld, 'shapes' | 'lifts' | 'trees'>): PlainMesh[] {
   const meshes: PlainMesh[] = [
     ...named(partsOf(createHouses(houseFootprints(hill), hill.land), false, CABLE_M), 'houses'),
-    ...named(partsOf(createLifts(hill), false, CABLE_M), 'lifts'),
+    ...named(partsOf(createLifts(hill, world.lifts, undefined, HAUL_ROPE_M), false, CABLE_M), 'lifts'),
     ...named(partsOf(createRunFurniture(hill), false, CABLE_M), 'runs'),
+    ...named(partsOf(createFurniture(hill, world), false, CABLE_M), 'furniture'),
   ];
   shapedSnow(hill.terrain, world.shapes).forEach((surface, i) => {
     if (surface.indices.length) meshes.push(fromSurface(surface, `shaped-snow/${i}`));
@@ -272,72 +284,57 @@ export function routeMesh(line: readonly Point3[] | null, widthM = 0.22): PlainM
   return { id: 'route', ...thinSolid(points, widthM, new THREE.Color(ROUTE_COLOR)), unlit: true };
 }
 
+type ClothMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+
 /**
  * The rider as numbers: the figure's parts once, as meshes in their own frames (`parts`), and for
  * each pose one matrix for each part (`transforms`) into the hill's frame. The figure is the ride's
- * own (`rider.ts`) and is posed by the same code. The wingsuit's cloth changes shape each pose: it is
- * the last part, declared `reshaped` (both sides, eighteen vertices), and `shapes` gives its vertices
- * for the pose. A part not shown (the board on skis, the wing on the ground, the suit unworn,
- * everything when the rider is hidden) has a matrix of zeros.
+ * own (`rider.ts`) and is posed by the same code. A part not shown (the board on skis, the wing on the
+ * ground, the suit unworn, everything when the rider is hidden) has a matrix of zeros.
+ *
+ * The clothes and the wingsuit's cloth change shape each pose: they are the last two parts, declared
+ * `reshaped`, and `shapes` gives their vertices for the pose. For an engine that cannot reshape a mesh
+ * the clothes are there a second time, cut into stiff pieces that each go with a bone: with
+ * `transforms(out, false)` the pieces are shown instead, and neither reshaped part.
  */
 export class RiderFigure {
   readonly parts: readonly PlainMesh[];
   private readonly rider = new Rider();
   private readonly objects: THREE.Object3D[];
+  private readonly pieces: Piece[];
+  private readonly cloths: ClothMesh[];
   private readonly normal = new THREE.Vector3(0, 1, 0);
   private visible = true;
-  private readonly suit: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
 
   constructor() {
     const parts = partsOf(this.rider.group, true, CORD_M);
-    this.suit = this.rider.group.getObjectByName('wingsuit') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-    this.objects = [...parts.map((part) => part.object), this.suit];
-    const count = (this.suit.geometry.getAttribute('position') as THREE.BufferAttribute).count;
-    const colors = new Float32Array(count * 6);
-    for (let i = 0; i < count * 2; i++) this.suit.material.color.toArray(colors, i * 3);
-    const indices = new Uint32Array(count * 2);
-    for (let i = 0; i < count; i += 3) indices.set([i, i + 1, i + 2, count + i, count + i + 2, count + i + 1], i * 2);
-    const cloth: PlainMesh = {
-      id: 'rider/wingsuit',
-      ...this.suitShape(),
-      colors,
-      indices,
-      reshaped: true,
-      roughness: this.suit.material.roughness,
-    };
-    this.parts = [...parts.map(({ mesh }, i) => ({ id: `rider/${String(i).padStart(2, '0')}`, ...mesh })), cloth];
+    this.objects = parts.map((part) => part.object);
+    this.pieces = piecesOf(clothes());
+    const { body } = this.rider.figure;
+    this.cloths = [body, this.rider.group.getObjectByName('wingsuit') as ClothMesh];
+    const { roughness } = body.material;
+    this.parts = [
+      ...parts.map(({ object, mesh }, i) => ({ id: `rider/${String(i).padStart(2, '0')}-${object.name || 'part'}`, ...mesh })),
+      ...this.pieces.map(({ bone, ...mesh }) => ({ id: `rider/piece-${bone}`, ...mesh, roughness })),
+      ...this.cloths.map((cloth) => ({
+        id: `rider/${cloth.name}`,
+        ...faced(readGeometry(cloth.geometry, cloth.material, null, null)),
+        reshaped: true as const,
+      })),
+    ];
   }
 
-  /** The cloth's vertices as posed, both sides: the front, then the back facing the other way. */
-  private suitShape(): { positions: Float32Array; normals: Float32Array } {
-    const position = this.suit.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const normal = this.suit.geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    const count = position.count;
-    const positions = new Float32Array(count * 6);
-    const normals = new Float32Array(count * 6);
-    for (let i = 0; i < count; i++) {
-      for (let k = 0; k < 3; k++) {
-        const p = position.getComponent(i, k);
-        positions[i * 3 + k] = p;
-        positions[(count + i) * 3 + k] = p;
-        const n = normal ? normal.getComponent(i, k) : k === 1 ? 1 : 0;
-        const unit = Number.isFinite(n) ? n : 0;
-        normals[i * 3 + k] = unit;
-        normals[(count + i) * 3 + k] = -unit;
-      }
-      // A cloth not yet posed lies folded at the rider's feet: face it up.
-      if (normals[i * 3] === 0 && normals[i * 3 + 1] === 0 && normals[i * 3 + 2] === 0) {
-        normals[i * 3 + 1] = 1;
-        normals[(count + i) * 3 + 1] = -1;
-      }
-    }
-    return { positions, normals };
-  }
-
-  /** The new vertices of each reshaped part for the pose, in the part's own frame; none while the suit is not worn. */
+  /** The new vertices of each reshaped part for the pose, in the part's own frame; none for one not shown. */
   shapes(): Array<{ id: string; positions: Float32Array; normals: Float32Array }> {
-    if (!this.visible || !shown(this.suit, this.rider.group)) return [];
-    return [{ id: 'rider/wingsuit', ...this.suitShape() }];
+    if (!this.visible) return [];
+    return this.cloths.filter((cloth) => shown(cloth, this.rider.group)).map((cloth) => {
+      const positions = cloth.geometry.getAttribute('position').array as Float32Array;
+      const normals = cloth.geometry.getAttribute('normal').array as Float32Array;
+      const shape = cloth.material.side === THREE.DoubleSide
+        ? { positions: twice(positions, 1), normals: twice(normals, -1) }
+        : { positions: positions.slice(), normals: normals.slice() };
+      return { id: `rider/${cloth.name}`, ...faced(shape) };
+    });
   }
 
   get gear(): Gear {
@@ -359,14 +356,104 @@ export class RiderFigure {
     this.rider.update({ ...pose, normal: this.normal.set(x, y, z) }, dt);
   }
 
-  /** Sixteen numbers for each part, in the order of `parts`, written into `out` when given. */
-  transforms(out = new Float32Array(this.parts.length * 16)): Float32Array {
-    const root = this.rider.group;
-    root.updateMatrixWorld(true);
-    this.objects.forEach((object, i) => {
-      if (this.visible && shown(object, root)) out.set(object.matrixWorld.elements, i * 16);
-      else out.fill(0, i * 16, i * 16 + 16);
-    });
+  /**
+   * Sixteen numbers for each part, in the order of `parts`, written into `out` when given. `reshapes`:
+   * whether whoever draws them takes `shapes`; if not, the clothes come in stiff pieces.
+   */
+  transforms(out = new Float32Array(this.parts.length * 16), reshapes = true): Float32Array {
+    const { group, figure } = this.rider;
+    group.updateMatrixWorld(true);
+    out.fill(0);
+    if (!this.visible) return out;
+    const put = (part: number, { elements }: THREE.Matrix4) => out.set(elements, part * 16);
+    this.objects.forEach((object, i) => shown(object, group) && put(i, object.matrixWorld));
+    const first = this.objects.length;
+    if (reshapes) this.cloths.forEach((cloth, i) => shown(cloth, group) && put(first + this.pieces.length + i, cloth.matrixWorld));
+    else {
+      const move = new THREE.Matrix4();
+      this.pieces.forEach(({ bone }, i) => put(first + i, figure.moveOf(bone, move).premultiply(figure.body.matrixWorld)));
+    }
     return out;
   }
+}
+
+/**
+ * What moves along the lifts, as numbers for an engine: a few chairs, cabins and bars of each model (`parts`), put each
+ * frame on those nearest the eye (`transforms`), and those the rider is on. One not in use has a matrix of zeros.
+ */
+export class LiftCarriers {
+  readonly parts: PlainMesh[] = [];
+  private readonly pools: { first: number; size: number; lines: { line: LiftLine; index: number }[] }[] = [];
+  /** The first part of what carries a rider on each lift. */
+  private readonly ridden: (number | undefined)[] = [];
+  private readonly at = {} as Carrier;
+
+  /** `most`: how many of one model are drawn at once; 48 cost SmartImposter nothing that could be measured (17 December 2026). */
+  constructor(private readonly lifts: readonly LiftLine[], most = 40) {
+    const material = painted(0.55);
+    const add = (id: string, geometry: THREE.BufferGeometry, times = 1) => {
+      const first = this.parts.length;
+      const mesh = readGeometry(geometry, material, null, null);
+      for (let i = 0; i < times; i++) this.parts.push({ id: `lift/${id}-${i}`, ...mesh });
+      return first;
+    };
+    const pools = new Map<string, (typeof this.pools)[number] & { ridden?: number }>();
+    lifts.forEach((line, index) => {
+      if (line.carriers === 0) return;
+      const { key, near } = modelOf(line, index);
+      let pool = pools.get(key);
+      if (!pool) {
+        const total = lifts.reduce((sum, other, i) => sum + (other.carriers && modelOf(other, i).key === key ? other.carriers : 0), 0);
+        const size = Math.min(most, total);
+        pool = { first: add(key, near(), size), size, lines: [] };
+        if (line.kind !== 'gondola') pool.ridden = riddenModels(line).map((geometry, i) => add(`${key}-ridden-${i}`, geometry))[0];
+        pools.set(key, pool);
+        this.pools.push(pool);
+      }
+      pool.lines.push({ line, index });
+      this.ridden[index] = pool.ridden;
+    });
+  }
+
+  /** Sixteen numbers for each part, in the order of `parts`, into the hill's frame. */
+  transforms(view: RideViewpoint, out = new Float32Array(this.parts.length * 16)): Float32Array {
+    out.fill(0);
+    const { eye, target, seat, clock = 0 } = view;
+    const [ax, ay, az] = [target.x - eye.x, target.y - eye.y, target.z - eye.z];
+    for (const { first, size, lines } of this.pools) {
+      const found: { away: number; line: LiftLine; i: number }[] = [];
+      for (const { line, index } of lines) {
+        for (let i = 0; i < line.carriers; i++) {
+          if (seat?.carrier === i && seat.lift === index && seat.kind !== 'cabin') continue;
+          const c = line.carrier(i, clock, this.at);
+          const [x, y, z] = [c.x - eye.x, c.y - eye.y, c.z - eye.z];
+          const away = Math.hypot(x, y, z);
+          // Those behind the eye only while near enough to throw a shadow into view.
+          found.push({ away: x * ax + y * ay + z * az < 0 && away > 25 ? away * 8 : away, line, i });
+        }
+      }
+      found.sort((a, b) => a.away - b.away);
+      found.slice(0, size).forEach(({ line, i }, n) => hang(line.carrier(i, clock, this.at), out, (first + n) * 16));
+    }
+    if (seat && seat.carrier >= 0 && seat.kind !== 'cabin') {
+      const first = this.ridden[seat.lift]!;
+      riddenFrames(this.lifts[seat.lift], view, this.at).forEach(({ elements }, i) => out.set(elements, (first + i) * 16));
+    }
+    return out;
+  }
+}
+
+/** Both sides of a cloth's numbers: the front, then the back, turned over by `sign`. */
+function twice(values: Float32Array, sign: 1 | -1): Float32Array {
+  const out = new Float32Array(values.length * 2);
+  out.set(values);
+  for (let i = 0; i < values.length; i++) out[values.length + i] = values[i] * sign;
+  return out;
+}
+
+/** A cloth not yet posed lies folded at the rider's feet, with no way round of its own: face it up. */
+function faced<T extends { normals: Float32Array }>(mesh: T): T {
+  for (let i = 0; i < mesh.normals.length; i += 3)
+    if (!mesh.normals[i] && !mesh.normals[i + 1] && !mesh.normals[i + 2]) mesh.normals[i + 1] = 1;
+  return mesh;
 }

@@ -1,0 +1,49 @@
+# Notices
+
+Parts of this project are ported from, or written after, another project under the MIT licence. Each file that holds such work says so at its top.
+
+## Cold Smoke
+
+https://github.com/huiskylabs/cold-smoke. Copyright (c) 2026 Huisky. MIT licence, in full below.
+
+| Here | From Cold Smoke | What |
+| --- | --- | --- |
+| `src/game/snowSound.ts` | `src/18_sound.js` | Ported: the noise materials, filters and levels of the sound of riding |
+| `src/game/snowThrown.ts`, `src/game/world/sprayPuffs.ts` | `src/10_spray.js`, `src/10b_grains.js` | Written after: the fine part, the grains and the crystals of thrown snow, and how the sheet goes with the turn and the snow |
+| `src/game/riding.ts` | `src/07_game.js` | Written after its handling ideas: the late bite of the edges, driving them inside a turn, the jump that fires at a lip, branches that drag |
+| `src/game/figure/sdf.ts` | `src/06_sdfmesh.js`, `src/08_skier.js` (`buildBody`) | Ported and cut down: distance-field shapes and the surface-nets mesher |
+| `src/game/figure/skeleton.ts` | `src/08_skier.js` (`half`, `knee`) | Written after: half-way bones at the joints, the shin held square in its boot |
+| `src/game/figure/clothes.ts` | `src/08_skier.js` (`buildBody`) | Written after: the body's make-up of soft shapes, with other measurements |
+| `src/game/figure/gear.ts` | `src/08_skier.js` (`rFoot`) | Written after: the make-up of boots and bindings |
+| `src/game/figure/pose.ts` | `src/08_skier.js` (`solve`), `src/08a_board.js` (lines 1-136) | Written after: the hips over a flexed boot, the line of balance on a board's edge |
+| `src/game/figure/motion.ts` | `src/07_game.js` (`spring`), `src/08_skier.js` (`ez`) | Ported: critically damped springs |
+
+Nothing is taken from its motion-capture, video-derived or AI-made data, its board styles, or its character's outfit.
+
+```
+MIT License
+
+Copyright (c) 2026 Huisky
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Bright Star Catalogue
+
+`src/game/world/starTable.ts` holds the places, brightness and colour of 1,267 stars (to magnitude 4.8) from the *Bright Star Catalogue, 5th Revised Ed. (Preliminary Version)*, D. Hoffleit and W. H. Warren Jr., 1991, catalogue V/50 of the CDS, Strasbourg.

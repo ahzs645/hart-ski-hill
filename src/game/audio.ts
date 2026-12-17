@@ -1,15 +1,17 @@
 /**
- * Ride audio: wind, edge hiss, boost and the cues, made with Web Audio, and music if the
- * page gives some. It starts after a click or key, as browsers require.
+ * Ride audio: the snow and the wind (`snowSound.ts`), the boost and the cues, made with Web Audio,
+ * and music if the page gives some. It starts after a click or key, as browsers require.
  */
 
-const clamp = (value: number, lo: number, hi: number): number => (value < lo ? lo : value > hi ? hi : value);
+import { prepareSnowSound, SnowSound, STILL, type SnowState } from './snowSound';
+
+/** How loud the ride is, all of it. */
+const LEVEL = 0.6;
 
 export class RideAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
-  private windGain: GainNode | null = null;
-  private hissGain: GainNode | null = null;
+  private snow: SnowSound | null = null;
   private boostGain: GainNode | null = null;
   private musicEl: HTMLAudioElement | null = null;
   private musicIndex = 0;
@@ -17,7 +19,9 @@ export class RideAudio {
   private disposed = false;
 
   /** `music`: addresses of tracks, played in turn. */
-  constructor(private readonly music: readonly string[] = []) {}
+  constructor(private readonly music: readonly string[] = []) {
+    prepareSnowSound();
+  }
 
   get isMuted(): boolean {
     return this.muted;
@@ -60,15 +64,19 @@ export class RideAudio {
     return this.muted;
   }
 
-  /** `scrape` is how far across the snow the edges are, 0 to 1. */
-  setMotion(speed: number, grounded: boolean, airborne: boolean, scrape = 0): void {
-    if (!this.ctx || !this.windGain || !this.hissGain) return;
-    const t = this.ctx.currentTime;
-    const sp = clamp(speed / 22, 0, 1);
-    const wind = 0.015 + sp * 0.18 + (airborne ? 0.075 : 0);
-    const hiss = grounded ? sp * sp * 0.15 + scrape * Math.min(1, speed / 8) * 0.16 : 0.02;
-    this.windGain.gain.setTargetAtTime(wind, t, 0.2);
-    this.hissGain.gain.setTargetAtTime(hiss, t, 0.1);
+  /** What the ride is doing this frame; nothing for a ride that stands still or is paused. */
+  setMotion(state: Partial<SnowState> = {}): void {
+    this.snow?.update({ ...STILL, ...state });
+  }
+
+  /** Fades the lot while the page is away, and back. */
+  setAway(away: boolean): void {
+    if (!this.ctx || !this.master) return;
+    this.master.gain.setTargetAtTime(away || this.muted ? 0 : LEVEL, this.ctx.currentTime, away ? 0.04 : 0.25);
+    if (this.musicEl) {
+      if (away) this.musicEl.pause();
+      else if (!this.muted) void this.musicEl.play().catch(() => undefined);
+    }
   }
 
   setBoost(on: boolean): void {
@@ -80,13 +88,28 @@ export class RideAudio {
     this.tone(260 + strength * 120, 0.28, 'triangle', 0.09, 520 + strength * 220);
   }
 
-  land(): void {
-    this.noiseBurst(0.14, 'lowpass', 480, 0.7, 0.1);
+  /** Meeting the snow at `impact` m/s. */
+  land(impact: number): void {
+    this.snow?.land(impact);
   }
 
-  crash(): void {
-    this.noiseBurst(0.24, 'lowpass', 320, 0.6, 0.18);
-    this.tone(140, 0.22, 'square', 0.05, 70);
+  crash(side = 0): void {
+    this.snow?.knock(side);
+  }
+
+  /** In among branches, on one side. */
+  brush(side: number, hard: number, speed: number): void {
+    this.snow?.brush(side, hard, speed);
+  }
+
+  /** A trunk going by close. */
+  pass(side: number, close: number, speed: number): void {
+    this.snow?.pass(side, close, speed);
+  }
+
+  /** A pole touched on one side in a turn, or both when pushing. */
+  pole(side: number | null): void {
+    this.snow?.pole(side);
   }
 
   rail(): void {
@@ -135,8 +158,7 @@ export class RideAudio {
     }
     this.ctx = null;
     this.master = null;
-    this.windGain = null;
-    this.hissGain = null;
+    this.snow = null;
     this.boostGain = null;
   }
 
@@ -171,40 +193,11 @@ export class RideAudio {
 
   private buildGraph(ctx: AudioContext): void {
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : 0.55;
+    master.gain.value = this.muted ? 0 : LEVEL;
     master.connect(ctx.destination);
     this.master = master;
 
-    // Continuous wind noise.
-    const windSource = ctx.createBufferSource();
-    windSource.buffer = this.makeNoiseBuffer(ctx, 3);
-    windSource.loop = true;
-    const windFilter = ctx.createBiquadFilter();
-    windFilter.type = 'bandpass';
-    windFilter.frequency.value = 420;
-    windFilter.Q.value = 0.55;
-    const windGain = ctx.createGain();
-    windGain.gain.value = 0.015;
-    windSource.connect(windFilter);
-    windFilter.connect(windGain);
-    windGain.connect(master);
-    windSource.start();
-    this.windGain = windGain;
-
-    // Ski edge / spray hiss.
-    const hissSource = ctx.createBufferSource();
-    hissSource.buffer = this.makeNoiseBuffer(ctx, 2);
-    hissSource.loop = true;
-    const hissFilter = ctx.createBiquadFilter();
-    hissFilter.type = 'highpass';
-    hissFilter.frequency.value = 1900;
-    const hissGain = ctx.createGain();
-    hissGain.gain.value = 0;
-    hissSource.connect(hissFilter);
-    hissFilter.connect(hissGain);
-    hissGain.connect(master);
-    hissSource.start();
-    this.hissGain = hissGain;
+    this.snow = new SnowSound(ctx, master);
 
     // Boost rumble.
     const boostSource = ctx.createBufferSource();
@@ -238,7 +231,7 @@ export class RideAudio {
 
   private applyMute(): void {
     if (!this.ctx || !this.master) return;
-    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.55, this.ctx.currentTime, 0.04);
+    this.master.gain.setTargetAtTime(this.muted ? 0 : LEVEL, this.ctx.currentTime, 0.04);
   }
 
   private tone(freq: number, duration: number, type: OscillatorType, gainValue: number, endFreq?: number): void {

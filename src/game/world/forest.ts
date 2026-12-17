@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
-import type { Vec2 } from '../../hill/types';
+import type { LiftInfo, Vec2 } from '../../hill/types';
 import type { HillTree, Land } from '../../terrain/surroundings';
 import { ownTrees, type TreeModel } from './ownTrees';
 import { distanceToPath } from './village';
@@ -58,6 +58,9 @@ export function treeKind(heightM: number, roll: number): TreeModel['id'] {
   return roll < 0.85 ? 'fir' : 'spire';
 }
 
+/** The throw of the dice for the `i`th tree of a hill: the same every time, so everything agrees on which are bare. */
+export const treeRoll = (tree: HillTree, i: number) => Math.abs(Math.sin(i * 91.7 + tree.x * 0.37) * 43758.5453) % 1;
+
 interface Stand {
   near: THREE.InstancedMesh;
   far: THREE.InstancedMesh;
@@ -93,7 +96,7 @@ export class Forest {
     this.farM = reach.farM;
     const byKind = new Map<TreeModel['id'], { tree: HillTree; roll: number }[]>();
     trees.forEach((tree, i) => {
-      const roll = Math.abs(Math.sin(i * 91.7 + tree.x * 0.37) * 43758.5453) % 1;
+      const roll = treeRoll(tree, i);
       const kind = treeKind(tree.heightM, roll);
       const list = byKind.get(kind) ?? [];
       list.push({ tree, roll });
@@ -281,6 +284,22 @@ export class LineReach {
   }
 }
 
+/** Trees are kept this far from a lift's line and its stations: a cabin hangs 3 m to the side of the line and is 2 m wide. */
+const LIFT_CLEAR_M = 5;
+/** Past each end of the line stand the wheel and the hut. */
+const LIFT_END_M = 8;
+
+/** A lift's line, carried on past its ends, and round its stations where the map has their outlines. */
+function liftGround({ local, stations }: LiftInfo): Vec2[][] {
+  const past = (end: Vec2, next: Vec2): Vec2 => {
+    const long = Math.hypot(end.x - next.x, end.z - next.z) || 1;
+    return { x: end.x + ((end.x - next.x) / long) * LIFT_END_M, z: end.z + ((end.z - next.z) / long) * LIFT_END_M };
+  };
+  if (local.length < 2) return [];
+  const last = local.length - 1;
+  return [[past(local[0], local[1]), ...local, past(local[last], local[last - 1])], ...[stations?.bottom, stations?.top].flatMap((ring) => (ring ? [[...ring, ring[0]]] : []))];
+}
+
 /**
  * Trees that stand clear of the runs and lifts, at the height the LiDAR found. Only those near the
  * hill need checking. A glade keeps its trees: it is skied among them.
@@ -288,7 +307,7 @@ export class LineReach {
 export function clearTrees(hill: Hill): HillTree[] {
   const { terrain } = hill;
   const runs = new LineReach(hill.runs.filter((run) => !run.gladed).map((run) => run.local), 5.5);
-  const lifts = new LineReach(hill.lifts.map((lift) => lift.local), 3.5);
+  const lifts = new LineReach(hill.lifts.flatMap(liftGround), LIFT_CLEAR_M);
   return hill.trees.filter((tree) => {
     if (!terrain.contains(tree.x, tree.z, 10)) return true;
     return !runs.near(tree.x, tree.z) && !lifts.near(tree.x, tree.z);

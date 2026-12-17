@@ -1,4 +1,4 @@
-/** Houses around the hill, the lifts, and what stands along the runs. */
+/** Houses around the hill, and what stands along the runs. The lifts are in `lifts/`. */
 
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
@@ -6,6 +6,7 @@ import { difficultyStyle } from '../../hill/format';
 import type { Vec2 } from '../../hill/types';
 import type { Land } from '../../terrain/surroundings';
 import { groomingOf } from '../../hill/grooming';
+import { insideOrBy } from '../liftRide';
 import type { Rail } from '../riding';
 import { besideRun, isPark } from './snowShapes';
 
@@ -110,9 +111,20 @@ function hipRoof(m: Mesher, at: (u: number, w: number) => Vec2, halfU: number, h
   }
 }
 
-/** Each house's outline on the ground: the neighbourhood's when the package has one, else the hill's buildings. */
+/** A house this near a lift's end is the lift's own station, which `lifts/` builds. */
+const STATION_M = 3;
+
+/**
+ * Each house's outline on the ground: the neighbourhood's when the package has one, else the hill's buildings; without
+ * the lifts' stations.
+ */
 export function houseFootprints(hill: Hill): [number, number][][] {
-  return hill.neighbourhood?.buildings ?? hill.buildings.map((b) => b.local.map((p): [number, number] => [p.x, p.z]));
+  const footprints = hill.neighbourhood?.buildings ?? hill.buildings.map((b) => b.local.map((p): [number, number] => [p.x, p.z]));
+  const ends = hill.lifts.filter((lift) => lift.local.length > 1 && lift.aerialway !== 'magic_carpet').flatMap(({ local }) => [local[0], local[local.length - 1]]);
+  return footprints.filter((ring) => {
+    const outline = ring.map(([x, z]) => ({ x, z }));
+    return outline.length < 3 || !ends.some(({ x, z }) => insideOrBy(x, z, outline, STATION_M));
+  });
 }
 
 export function createHouses(footprints: [number, number][][], land: Land): THREE.Mesh {
@@ -188,89 +200,6 @@ function instanced(
   mesh.castShadow = mesh.receiveShadow = true;
   mesh.name = name;
   return mesh;
-}
-
-const CABLE_M = 6.1;
-/** Lifts a rider is towed up by on the snow: a bar hangs from their cable. */
-const SURFACE_LIFTS = new Set(['drag_lift', 't-bar', 'j-bar', 'platter', 'rope_tow']);
-/** The cable's height over the snow: a drag lift's, or higher for chairs and cabins. */
-export function cableHeight(aerialway: string): number {
-  if (aerialway === 'gondola' || aerialway === 'cable_car' || aerialway === 'mixed_lift') return 14;
-  if (aerialway === 'chair_lift') return 10;
-  return CABLE_M;
-}
-
-export function createLifts(hill: Hill): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'lifts';
-  const { land } = hill;
-  const steel = new THREE.MeshStandardMaterial({ color: '#66707c', roughness: 0.5, metalness: 0.5 });
-  const dark = new THREE.MeshStandardMaterial({ color: '#2c3138', roughness: 0.6, metalness: 0.3 });
-  const cable = new THREE.LineBasicMaterial({ color: '#23262c' });
-  const masts: { x: number; y: number; z: number; turn: number; tall?: number }[] = [];
-  const bars: { x: number; y: number; z: number; turn: number }[] = [];
-  const huts = new Mesher();
-  const timber = new THREE.Color('#6b4a37');
-
-  for (const lift of hill.lifts) {
-    const line = lift.local;
-    if (line.length < 2) continue;
-    const every = stations(line, 6);
-    if (lift.aerialway === 'magic_carpet') {
-      // A belt on the snow, with no cable.
-      for (let i = 1; i < every.length; i++) {
-        const a = every[i - 1];
-        const b = every[i];
-        const at = (s: typeof a, w: number) => v(s.x - s.tz * w, land.elevationAt(s.x, s.z) + 0.12, s.z + s.tx * w);
-        huts.quad(at(a, -0.6), at(a, 0.6), at(b, 0.6), at(b, -0.6), new THREE.Color('#2c3138'));
-      }
-      continue;
-    }
-    const high = cableHeight(lift.aerialway);
-    const spaced = stations(line, Math.max(28, lift.lengthM / Math.max(2, Math.round(lift.lengthM / 42)) - 0.01));
-    for (const side of [-0.9, 0.9]) {
-      const points = every.map((s) => v(s.x - s.tz * side, land.elevationAt(s.x, s.z) + high, s.z + s.tx * side));
-      group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), cable));
-    }
-    // Masts stand beside the track, out of the way of anyone riding up it.
-    const tall = high === CABLE_M ? undefined : (high + 1) / (CABLE_M + 1);
-    for (const s of spaced) masts.push({ x: s.x, y: land.elevationAt(s.x, s.z), z: s.z, turn: Math.atan2(s.tx, s.tz), tall });
-    if (SURFACE_LIFTS.has(lift.aerialway)) {
-      for (const s of stations(line, 11)) {
-        bars.push({ x: s.x - s.tz * 0.9, y: land.elevationAt(s.x, s.z) + CABLE_M, z: s.z + s.tx * 0.9, turn: Math.atan2(s.tx, s.tz) });
-      }
-    }
-    for (const [s, back] of [[every[0], -1], [every[every.length - 1], 1]] as const) {
-      const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.07, 8, 28), dark);
-      wheel.rotation.x = Math.PI / 2;
-      wheel.position.set(s.x, land.elevationAt(s.x, s.z) + high, s.z);
-      wheel.castShadow = true;
-      group.add(wheel);
-      // The operator's hut goes on whichever side is further from the runs.
-      const spot = [1, -1]
-        .map((side) => ({ x: s.x - s.tz * 10 * side + s.tx * 5 * back, z: s.z + s.tx * 10 * side + s.tz * 5 * back }))
-        .map((p) => ({ ...p, clear: Math.min(...hill.runs.map((run) => distanceToPath(p.x, p.z, run.local))) }))
-        .sort((a, b) => b.clear - a.clear)[0];
-      if (spot.clear < 10) continue;
-      const at = (u: number, w: number) => ({ x: spot.x + u * s.tx - w * s.tz, z: spot.z + u * s.tz + w * s.tx });
-      const base = land.elevationAt(spot.x, spot.z);
-      const corners = [at(-1.5, -1.2), at(1.5, -1.2), at(1.5, 1.2), at(-1.5, 1.2)];
-      corners.forEach((a, i) => {
-        const b = corners[(i + 1) % 4];
-        huts.quad(v(a.x, base - 1, a.z), v(b.x, base - 1, b.z), v(b.x, base + 2.3, b.z), v(a.x, base + 2.3, a.z), timber);
-      });
-      hipRoof(huts, at, 1.5, 1.2, base + 2.3, 0.5);
-    }
-  }
-  group.add(huts.build('lift-huts'));
-
-  const mast = new THREE.CylinderGeometry(0.12, 0.18, CABLE_M + 1, 10).translate(0, CABLE_M / 2 - 0.4, 0);
-  const arm = new THREE.BoxGeometry(2.3, 0.14, 0.18).translate(0, CABLE_M + 0.08, 0);
-  group.add(instanced(mast, steel, masts, 'lift-masts'), instanced(arm, steel, masts, 'lift-arms'));
-  const rod = new THREE.CylinderGeometry(0.018, 0.018, 2.3, 5).translate(0, -1.15, 0);
-  const bar = new THREE.CapsuleGeometry(0.035, 0.85, 3, 8).rotateZ(Math.PI / 2).translate(0, -2.3, 0);
-  group.add(instanced(rod, dark, bars, 'lift-rods'), instanced(bar, dark, bars, 'lift-bars'));
-  return group;
 }
 
 const RAIL_RADIUS_M = 0.06;

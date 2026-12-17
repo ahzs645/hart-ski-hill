@@ -18,18 +18,29 @@ import {
 } from '../rideRenderer';
 import { Atmosphere } from './atmosphere';
 import { Forest } from './forest';
+import { createFurniture } from './furniture';
 import { createGround, type RideGroundMesh } from './ground';
+import { Headlamp } from './headlamp';
 import type { RunField } from './runField';
 import { Precipitation } from './precipitation';
 import { RideLight } from './light';
 import { PostPipeline } from './post';
 import { createSky } from './sky';
 import { SnowSpray } from './spray';
+import type { Sight, SnowKind } from './sprayPuffs';
+import { Stars } from './stars';
 import { SnowTracks } from './tracks';
-import { createHouses, createLifts, createRunFurniture, houseFootprints } from './village';
+import { MovingLifts } from './lifts/carriers';
+import { createLifts } from './lifts/lifts';
+import { createHouses, createRunFurniture, houseFootprints } from './village';
 
 /** The rider's chest above their feet: what the trees are kept clear of. */
 const CHEST_M = 0.9;
+/** How far the sun moves before the long shadows are baked for it again: about half a degree, two minutes of a real day. */
+const BAKE_AGAIN = 0.008;
+
+/** A lift's rope is never drawn thinner than this, pixels. */
+const ROPE_PX = 1.25;
 
 export class RideStage implements RideRenderer {
   readonly canvas: HTMLCanvasElement;
@@ -40,16 +51,24 @@ export class RideStage implements RideRenderer {
   private readonly light: RideLight;
   private readonly sky: THREE.Mesh;
   private readonly post: PostPipeline;
-  private readonly spray = new SnowSpray();
+  private readonly lamp: Headlamp;
+  private readonly stars = new Stars(13500);
+  private readonly spray: SnowSpray;
+  private readonly wind = { x: 0, z: 0 };
+  private lightened = false;
+  private mistSkipped = false;
   private readonly tracks: SnowTracks;
   private readonly forest: Forest;
   private readonly normal = new THREE.Vector3(0, 1, 0);
   private readonly chest = new THREE.Vector3();
   private readonly target = new THREE.Vector3();
   private routeLine: THREE.Line | null = null;
+  private readonly moving: MovingLifts;
+  /** Metres a lift's rope is drawn wide at least, for each metre away. */
+  private readonly ropeLeast = { value: 0 };
   private readonly atmosphere = new Atmosphere();
   private readonly ground: RideGroundMesh;
-  private readonly precipitation = new Precipitation();
+  private readonly precipitation: Precipitation;
   private readonly bakedSun = new THREE.Vector3();
   private lastDraw = 0;
   /** Where the ground's tiles were last brought up to date in one go. */
@@ -63,8 +82,13 @@ export class RideStage implements RideRenderer {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.92;
 
+    this.lamp = new Headlamp(lowPower ? 512 : 1024);
+    this.spray = new SnowSpray(this.lamp.uniforms);
+    this.precipitation = new Precipitation(this.lamp.uniforms);
+
     // The conditions first, so the ground's shadows are baked once, for the sun they ask for.
-    if (conditions) this.atmosphere.set(conditions);
+    this.atmosphere.set(conditions);
+    this.stars.set(conditions);
     this.bakedSun.copy(this.atmosphere.sunDir);
     this.post = new PostPipeline(this.renderer, { contactShading: !lowPower, samples: lowPower ? 2 : 4 }, this.atmosphere);
     this.light = new RideLight(this.scene, lowPower ? 2048 : 4096, this.atmosphere);
@@ -80,12 +104,17 @@ export class RideStage implements RideRenderer {
       paintSize: lowPower ? 1024 : 2048,
       atmosphere: this.atmosphere,
     });
+    this.moving = new MovingLifts(world.lifts);
     this.scene.add(
       this.sky,
+      this.stars.points,
+      this.lamp.group,
       this.ground,
       createHouses(houseFootprints(hill), hill.land),
-      createLifts(hill),
+      createLifts(hill, world.lifts, this.ropeLeast),
+      this.moving.group,
       createRunFurniture(hill),
+      createFurniture(hill, world),
       this.rider.group,
       this.spray.points,
     );
@@ -96,9 +125,10 @@ export class RideStage implements RideRenderer {
 
   setConditions(conditions: RideConditions): void {
     if (!this.atmosphere.set(conditions)) return;
+    this.stars.set(conditions);
     this.applyConditions();
-    // The long shadows past the live ones are baked for one sun: bake them again when it has moved.
-    if (this.atmosphere.sunDir.distanceTo(this.bakedSun) > 1e-4 && this.atmosphere.sunDir.y > 0.005) {
+    // The long shadows past the live ones are baked for one sun: bake them again when it has moved enough to see.
+    if (this.atmosphere.sunDir.distanceTo(this.bakedSun) > BAKE_AGAIN && this.atmosphere.sunDir.y > 0.005) {
       this.ground.rebakeSun(this.atmosphere.sunDir);
       this.bakedSun.copy(this.atmosphere.sunDir);
     }
@@ -108,7 +138,7 @@ export class RideStage implements RideRenderer {
     const { atmosphere } = this;
     this.light.apply(atmosphere);
     this.renderer.toneMappingExposure = atmosphere.exposure;
-    this.spray.setLight(atmosphere.litShare);
+    this.spray.setLight(atmosphere.litShare, atmosphere.sunDir);
     // Flakes and drops catch what light there is: never darker than a dim grey, even by night.
     this.precipitation.set(
       atmosphere.weather,
@@ -161,22 +191,33 @@ export class RideStage implements RideRenderer {
     this.tracks.clear();
   }
 
-  throwSnow(x: number, y: number, z: number, vx: number, vy: number, vz: number, sizeM: number): void {
-    this.spray.emit(x, y, z, vx, vy, vz, sizeM);
+  throwSnow(x: number, y: number, z: number, vx: number, vy: number, vz: number, sizeM: number, kind?: SnowKind): void {
+    // On a machine that has had to give up finish, half the mist is thrown: it is what costs most to draw.
+    if (this.lightened && (kind ?? 'mist') === 'mist' && (this.mistSkipped = !this.mistSkipped)) return;
+    this.spray.emit(x, y, z, vx, vy, vz, sizeM, kind);
   }
 
-  stepSnow(dt: number): void {
-    this.spray.update(dt);
+  stepSnow(dt: number, sight?: Sight, wind?: { x: number; z: number }): void {
+    if (wind) Object.assign(this.wind, { x: wind.x, z: wind.z });
+    this.spray.update(dt, sight, wind);
   }
 
   clearSnow(): void {
     this.spray.clear();
   }
 
-  draw({ eye, target, rider, riderInView }: RideViewpoint): void {
+  draw(view: RideViewpoint): void {
+    const { eye, target, rider, riderInView, fovDegrees = RIDE_LENS.verticalFovDegrees, lamp } = view;
+    this.moving.update(view);
+    if (Math.abs(this.camera.fov - fovDegrees) > 0.02) {
+      this.camera.fov = fovDegrees;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.position.set(eye.x, eye.y, eye.z);
     this.camera.lookAt(this.target.set(target.x, target.y, target.z));
     this.sky.position.copy(this.camera.position);
+    this.stars.follow(this.camera.position, performance.now() / 1000);
+    this.lamp.set(lamp);
     this.light.follow(rider.x, rider.y, rider.z);
     // A jump to another place (a respawn, a new run) brings every tile up to date at once.
     const jumped = Math.hypot(rider.x - this.groundAt.x, rider.z - this.groundAt.y) > 200;
@@ -185,7 +226,7 @@ export class RideStage implements RideRenderer {
     this.forest.update(rider.x, rider.z);
     this.forest.keepInSight(this.camera, riderInView ? this.chest.set(rider.x, rider.y + CHEST_M, rider.z) : null);
     const now = performance.now();
-    this.precipitation.update(this.camera.position, this.lastDraw ? Math.min(0.1, (now - this.lastDraw) / 1000) : 0);
+    this.precipitation.update(this.camera.position, this.lastDraw ? Math.min(0.1, (now - this.lastDraw) / 1000) : 0, this.wind);
     this.lastDraw = now;
     this.post.render(this.scene, this.camera);
   }
@@ -197,9 +238,12 @@ export class RideStage implements RideRenderer {
     this.camera.updateProjectionMatrix();
     this.post.setSize(width, height, pixelRatio);
     this.spray.setViewport(height * pixelRatio, this.camera.fov);
+    this.ropeLeast.value = (ROPE_PX * Math.tan((this.camera.fov * Math.PI) / 360)) / (height * pixelRatio);
+    this.stars.setPixel(Math.max(1, (height * pixelRatio) / 1080));
   }
 
   lighten(): boolean {
+    this.lightened = true;
     if (!this.post.contactShading) return false;
     this.post.contactShading = false;
     return true;
@@ -212,6 +256,7 @@ export class RideStage implements RideRenderer {
       for (const material of [part.material].flat()) material.dispose();
     });
     this.tracks.texture.dispose();
+    this.lamp.dispose();
     this.precipitation.dispose();
     this.post.dispose();
     this.renderer.dispose();

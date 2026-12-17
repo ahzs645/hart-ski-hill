@@ -724,21 +724,336 @@
   color: var(--hud-panel-solid);
 }
 
-.ride-replay-banner {
+/* Bottom bars: the replay's and the photo's */
+.ride-replay-bar,
+.ride-photo-bar {
   position: absolute;
-  top: 76px;
+  bottom: 18px;
   left: 50%;
-  z-index: 4;
-  padding: 6px 14px;
-  border-radius: var(--hud-round);
-  background: rgba(234, 88, 12, 0.94);
+  z-index: 6;
+  width: min(560px, calc(100% - 24px));
+  padding: 10px 12px;
+  border: 1px solid var(--hud-edge);
+  border-radius: var(--hud-corner);
+  background: var(--hud-surface);
   box-shadow: var(--hud-shadow);
-  color: #ffffff;
+  backdrop-filter: blur(12px);
+  color: var(--hud-text);
   font-size: 12px;
-  font-weight: 700;
-  pointer-events: none;
   transform: translateX(-50%);
+}
+
+.ride-replay-bar button,
+.ride-photo-bar button,
+.ride-finish button,
+.ride-times button {
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: min(8px, var(--hud-corner));
+  background: var(--hud-well);
+  color: var(--hud-text);
+  font: inherit;
+  font-weight: 650;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.ride-replay-bar button:hover,
+.ride-photo-bar button:hover,
+.ride-finish button:hover {
+  border-color: var(--hud-accent);
+}
+
+.replay-line {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.replay-line input,
+.photo-lens input {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--hud-accent);
+}
+
+.replay-time {
+  color: var(--hud-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.ride-replay-bar .replay-play {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--hud-accent);
+}
+
+.replay-play::before {
+  content: '';
+  position: absolute;
+  inset: 10px 9px 10px 12px;
+  background: var(--hud-accent-mark, #ffffff);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.replay-play.is-playing::before {
+  inset: 10px 11px;
+  clip-path: polygon(0 0, 34% 0, 34% 100%, 66% 100%, 66% 0, 100% 0, 100% 100%, 0 100%);
+}
+
+.replay-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.replay-rates {
+  display: flex;
+  gap: 2px;
+  margin-right: auto;
+}
+
+/* Narrow: the speeds across one row, the rest across the next. */
+@media (max-width: 460px) {
+  .replay-rates {
+    flex: 1 0 100%;
+  }
+
+  .replay-rates button,
+  .replay-choices > button {
+    flex: 1;
+  }
+}
+
+.replay-rates button[aria-pressed='true'] {
+  background: var(--hud-accent-soft);
+  border-color: var(--hud-accent);
+  color: var(--hud-accent-text);
+}
+
+.ride-photo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.photo-help {
+  flex: 1 0 100%;
+  color: var(--hud-soft);
+  font-size: 11.5px;
+}
+
+.photo-help kbd {
+  padding: 0 4px;
+  border: 1px solid var(--hud-edge);
+  border-radius: 4px;
+  background: var(--hud-well);
+  color: var(--hud-text);
+  font: inherit;
+  font-size: 10.5px;
+}
+
+.photo-help-touch,
+.is-touch .photo-help-keys {
+  display: none;
+}
+
+.is-touch .photo-help-touch {
+  display: block;
+}
+
+.photo-lens {
+  display: flex;
+  flex: 1 1 160px;
+  align-items: center;
+  gap: 8px;
+  color: var(--hud-soft);
+}
+
+.ride-photo-bar .photo-take {
+  background: var(--hud-accent);
+  color: var(--hud-accent-mark, #ffffff);
+}
+
+/* What belongs to riding is put away while a replay or a picture is on. */
+.is-replaying :is(.ride-hud-bottom-left, .ride-hud-timer, .ride-touch, .hud-lift-btn, .ride-school),
+.is-photo :is(.ride-hud, .ride-touch, .hud-lift-btn, .ride-school, .ride-tuner, .ride-replay-bar, .ride-hud-hidden-hint, .ride-finish) {
+  display: none !important;
+}
+
+@media (max-width: 1000px) {
+  .is-replaying .ride-hud-attribution {
+    display: none;
+  }
+}
+
+.is-photo .ride-canvas {
+  cursor: grab;
+}
+
+/* A finished run */
+.ride-finish {
+  position: absolute;
+  top: 78px;
+  left: 50%;
+  z-index: 5;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: min(330px, calc(100% - 24px));
+  padding: 14px 16px 12px;
+  border: 1px solid var(--hud-edge);
+  border-radius: var(--hud-corner);
+  background: var(--hud-surface);
+  box-shadow: var(--hud-shadow);
+  backdrop-filter: blur(12px);
+  color: var(--hud-text);
+  font-size: 12px;
+  transform: translateX(-50%);
+}
+
+.ride-finish .finish-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+  background: transparent;
+  color: var(--hud-soft);
+}
+
+.finish-run {
+  max-width: calc(100% - 40px);
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finish-time {
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.finish-verdict,
+.finish-speeds {
+  color: var(--hud-soft);
+}
+
+.finish-verdict.is-best {
+  color: var(--hud-accent-text);
+  font-weight: 700;
+}
+
+.finish-splits {
+  display: flex;
+  gap: 14px;
+  margin: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.finish-splits i {
+  margin-right: 4px;
+  color: var(--hud-soft);
+  font-style: normal;
+}
+
+.finish-splits em {
+  margin-left: 4px;
+  font-style: normal;
+}
+
+.is-ahead {
+  color: #15803d;
+}
+
+.is-behind {
+  color: #b91c1c;
+}
+
+.finish-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.hud-run-time {
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--hud-edge);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+/* Best times, in the pause menu, in the place of its help */
+.ride-pause.is-times .pause-controls {
+  display: none;
+}
+
+.ride-times {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  margin-top: 10px;
+  overflow-y: auto;
+  color: var(--hud-panel-text);
+  font-size: 11.5px;
+}
+
+.times-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 52px 52px 48px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.times-head {
+  position: sticky;
+  top: 0;
+  background: var(--hud-panel-solid);
+  color: var(--hud-panel-soft);
+}
+
+.times-run {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.times-run i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+}
+
+.times-time {
+  color: var(--hud-panel-soft);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.times-time.is-own {
+  color: var(--hud-panel-text);
+}
+
+.ride-times button {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-color: var(--hud-panel-edge);
+  background: var(--hud-panel-well);
+  color: var(--hud-panel-text);
 }
 
 .ride-rec-indicator {
@@ -881,10 +1196,6 @@
     top: 102px;
     right: 10px;
     width: min(256px, calc(100% - 20px));
-  }
-
-  .ride-replay-banner {
-    top: 102px;
   }
 
   .ride-rec-indicator {

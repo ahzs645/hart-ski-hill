@@ -3,6 +3,10 @@
  * the gear points one way, the rider moves another, and the edges turn the second
  * towards the first. Turns, skids, stops and caught edges all come from that.
  *
+ * The edge biting after the body, driving the edges inside a turn, the jump that fires at a lip
+ * and the branches that drag are after Cold Smoke's (MIT, Copyright (c) 2026 Huisky; NOTICE.md),
+ * written anew for this model.
+ *
  * No drawing and no browser here. Lengths are metres, times seconds, angles radians;
  * heading h points along (sin h, cos h) in (x east, z south), so right is (-cos h, sin h)
  * and turning right makes the heading smaller.
@@ -29,8 +33,8 @@ export interface RideGround {
   slopeAt(x: number, z: number): { slopeX: number; slopeZ: number };
   surfaceAt(x: number, z: number): Surface;
   clamp(p: Vec2): Vec2;
-  /** The tree the rider is inside of, if any. */
-  treeAt(x: number, z: number): { x: number; z: number; reach: number } | null;
+  /** The nearest tree the rider is inside of, or within `margin` metres of, if any. */
+  treeAt(x: number, z: number, margin?: number): { x: number; z: number; reach: number; heightM: number; bare: boolean } | null;
   rails: Rail[];
 }
 
@@ -61,7 +65,12 @@ export type FallCause = 'tree' | 'edge' | 'landing' | 'impact';
 
 export type RideEvent =
   | { type: 'takeoff' }
-  | { type: 'land'; spinDeg: number; grabbed: boolean; switched: boolean; airTime: number }
+  /** `impact`: how fast the rider met the snow, m/s across it. */
+  | { type: 'land'; spinDeg: number; grabbed: boolean; switched: boolean; airTime: number; impact: number }
+  /** A pole touched at the change of edge on skis: the side of the turn it starts, -1 left, 1 right. */
+  | { type: 'pole'; side: -1 | 1 }
+  /** In among a tree's branches, on the side they are. */
+  | { type: 'brush'; side: -1 | 1; hard: number }
   | { type: 'rail' }
   | { type: 'rail-end'; metres: number }
   | { type: 'pivot' }
@@ -77,6 +86,14 @@ const HALF_TURN_S = 0.42;
 /** How far the gear turns across the line of travel in a full stop. */
 export const SLIDE_ANGLE = 1.35;
 const DOWN_S = 1.5;
+/** How long the edges take to bite after the body has gone over, seconds: on hard snow, in deep powder. Letting go takes half. */
+const BITE_S = [0.06, 0.24] as const;
+/** How far past its trunk a tree's branches reach the rider. */
+const BOUGHS_M = 0.9;
+/** How long before a lip a held jump is let go, so the legs are straight as the snow falls away, seconds. */
+const LIP_S = 0.16;
+/** How long pulling down inside a turn drives the edges before it brakes after all: about one turn, seconds. */
+const DRIVE_S = 1.1;
 
 interface GearSpec {
   /** Turn rate at low speed, rad/s. */
@@ -123,6 +140,12 @@ export class Riding {
   grounded = true;
   /** Edge in use: -1 left, 0 flat, 1 right. */
   edge = 0;
+  /** The edge in the snow, which follows `edge`: at once on hard snow, late in powder. What turns the rider. */
+  bite = 0;
+  /** How far the edges are being driven over inside a turn, 0 to 1: a deeper, tighter arc. */
+  deep = 0;
+  /** What the legs carry, in body weights: more in a hollow or a compression, less over a roll. */
+  load = 1;
   /** Gear turned across the travel, -1 to 1 of SLIDE_ANGLE; positive turns the nose left. */
   slide = 0;
   /** Skis in a wedge, 0 to 1. */
@@ -153,6 +176,14 @@ export class Riding {
   private grabWasHeld = false;
   private bumpWait = 0;
   private catching = 0;
+  private brakeWasHeld = false;
+  /** Down was pulled inside a turn: it drives the edges, until the turn, the speed or its time is gone. */
+  private driving = false;
+  private driveFor = 0;
+  private turnHeld = 0;
+  private brushWait = 0;
+  /** The side of the last turn that was properly on edge. */
+  private turnSide = 0;
   private events: RideEvent[] = [];
 
   constructor(ground: RideGround, tuning: RideTuning) {
@@ -194,6 +225,9 @@ export class Riding {
     this.vx = this.vz = this.vy = 0;
     this.grounded = true;
     this.edge = this.slide = this.plough = this.spin = this.pivot = this.push = this.gap = this.down = 0;
+    this.bite = this.deep = this.turnHeld = this.brushWait = this.turnSide = 0;
+    this.load = 1;
+    this.driving = this.brakeWasHeld = false;
     this.spinRate = this.grabTime = this.airTime = this.railMetres = this.bumpWait = this.catching = 0;
     this.backwards = this.grabbing = this.grabWasHeld = false;
     this.slideWay = 0;
@@ -208,9 +242,22 @@ export class Riding {
     if (offRail) this.endRail();
     const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
     const climb = slopeX * this.vx + slopeZ * this.vz;
-    this.vy = up + (climb > 0 ? climb : climb * 0.4);
+    // Snow pressing back (the kick of a ramp, the bottom of a dip) sends the legs up harder.
+    const pressed = offRail ? 0 : clamp((this.load - 1.1) / 0.6, 0, 1);
+    this.vy = up * (1 + 0.3 * pressed) + (climb > 0 ? climb : climb * 0.4);
     if (!offRail) this.leaveSnow();
     this.y += 0.05;
+  }
+
+  /** Whether the snow is about to fall away ahead: the moment to let a held jump go. */
+  get atLip(): boolean {
+    const v = this.speed;
+    if (!this.grounded || this.rail || this.down > 0 || v < 4) return false;
+    const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
+    const x = this.pos.x + this.vx * LIP_S;
+    const z = this.pos.z + this.vz * LIP_S;
+    const straightOn = this.y + (slopeX * this.vx + slopeZ * this.vz) * LIP_S;
+    return straightOn - this.ground.heightAt(x, z) > 0.5;
   }
 
   step(dt: number, input: RideInput, extras: RideExtras): RideEvent[] {
@@ -218,11 +265,13 @@ export class Riding {
     const steps = Math.max(1, Math.ceil(dt / STEP));
     for (let i = 0; i < steps; i++) this.advance(dt / steps, input, extras);
     this.grabWasHeld = input.grab;
+    this.brakeWasHeld = input.brake;
     return this.events;
   }
 
   private advance(dt: number, input: RideInput, extras: RideExtras): void {
     this.bumpWait = Math.max(0, this.bumpWait - dt);
+    this.brushWait = Math.max(0, this.brushWait - dt);
     if (this.rail) this.ridingRail(dt, input);
     else if (!this.grounded) this.inAir(dt, input, extras);
     else if (this.down > 0) this.lyingInSnow(dt);
@@ -253,30 +302,55 @@ export class Riding {
       }
     }
 
+    // Pulling down inside a turn drives the edges over for a tighter arc; pulled before
+    // the turn, or held past it, it brakes.
+    const steering = Math.abs(input.steer) > 0.35;
+    if (input.brake && !this.brakeWasHeld) {
+      this.driving = this.turnHeld > 0.2 && v > 5;
+      this.driveFor = DRIVE_S;
+      this.brakeWasHeld = true;
+    }
+    this.driveFor -= dt;
+    this.turnHeld = clamp(this.turnHeld + (steering ? dt : -2 * dt), 0, 0.5);
+    if (!input.brake || this.turnHeld === 0 || this.driveFor <= 0 || v < 3.5) this.driving = false;
+    this.deep += ((this.driving && steering ? 1 : 0) - this.deep) * ease(this.driving ? 8 : 5, dt);
+    if (this.deep < 1e-3) this.deep = 0;
+    const brake = input.brake && !this.driving;
+
     // Braking. A board goes across the hill on its heels, or its toes when steered
     // that way. Skis wedge, and go across only when steered at speed.
-    const across = input.brake && v > 0.4 && (board || (Math.abs(input.steer) > 0.35 && v > 4.5));
+    const across = brake && v > 0.4 && (board || (Math.abs(input.steer) > 0.35 && v > 4.5));
     if (across && this.slideWay === 0) {
       const heel = this.backwards ? -1 : 1;
       this.slideWay = Math.abs(input.steer) > 0.35 ? -Math.sign(input.steer) : heel;
-    } else if (!input.brake) this.slideWay = 0;
-    const slideTo = input.brake && this.slideWay !== 0 ? this.slideWay : 0;
+    } else if (!brake) this.slideWay = 0;
+    const slideTo = brake && this.slideWay !== 0 ? this.slideWay : 0;
     this.slide += (slideTo - this.slide) * ease(slideTo ? 7 : 9, dt);
     if (Math.abs(this.slide) < 1e-3) this.slide = 0;
-    this.plough = toward(this.plough, !board && input.brake && this.slideWay === 0 ? 1 : 0, dt * 4);
+    this.plough = toward(this.plough, !board && brake && this.slideWay === 0 ? 1 : 0, dt * 4);
 
     // Edges take time to change, a board's more than a ski's.
-    this.edge = toward(this.edge, input.brake && this.slideWay ? -this.slideWay : input.steer, spec.edgeRate * dt);
+    this.edge = toward(this.edge, brake && this.slideWay ? -this.slideWay : input.steer, spec.edgeRate * dt);
+    // The snow answers a little after the body: in powder the next turn can come before this one has bitten.
+    const engaging = this.edge * this.bite >= 0 && Math.abs(this.edge) > Math.abs(this.bite);
+    const late = (BITE_S[0] + (BITE_S[1] - BITE_S[0]) * (1 - groomed)) * (engaging ? 1 : 0.5);
+    this.bite = this.edge + (this.bite - this.edge) * Math.exp(-dt / late);
+    if (Math.abs(this.bite) > 0.25 && Math.sign(this.bite) !== this.turnSide) {
+      if (this.turnSide !== 0 && !board && !brake && v > 2.5 && v < 24)
+        this.events.push({ type: 'pole', side: this.bite > 0 ? 1 : -1 });
+      this.turnSide = Math.sign(this.bite);
+    }
 
     // The line this rider can hold: tight when slow, opening with speed.
     const softness = input.tuck ? 0.75 : 1;
-    const rate = Math.min(spec.turn * clamp(v / 6, 0.4, 1.1), (spec.hold * 1.06) / Math.max(v, 1)) * softness;
+    const driven = 1 + 0.35 * this.deep;
+    const rate = Math.min(spec.turn * clamp(v / 6, 0.4, 1.1), (spec.hold * 1.06 * driven) / Math.max(v, 1)) * softness;
     let { fx, fz, along, aside } = this.split();
     // Once the gear is well across the travel, more steering does nothing.
     const slip = v > 2 ? Math.atan2(aside, Math.abs(along)) : 0;
-    const overturned = this.edge * slip < 0 ? clamp(1 - (Math.abs(slip) - 0.35) / 0.3, 0, 1) : 1;
+    const overturned = this.bite * slip < 0 ? clamp(1 - (Math.abs(slip) - 0.35) / 0.3, 0, 1) : 1;
     const braking = this.slide !== 0 ? 0.3 : 1;
-    const turned = (input.brake && this.slideWay ? input.steer : this.edge) * rate * overturned * braking;
+    const turned = (brake && this.slideWay ? input.steer : this.bite) * rate * overturned * braking;
     this.heading -= turned * (this.backwards ? spec.switchTurn : 1) * this.tuning.turnScale * dt;
 
     // Gravity down the slope.
@@ -289,7 +363,7 @@ export class Riding {
     ({ fx, fz, along, aside } = this.split());
 
     // A board pushed sideways over the edge it is moving towards stops dead.
-    if (board && this.slide === 0 && this.edge * aside > 0 && Math.abs(this.edge) > 0.5 && Math.abs(aside) > 3.4) {
+    if (board && this.slide === 0 && this.bite * aside > 0 && Math.abs(this.bite) > 0.4 && Math.abs(aside) > 3.4) {
       this.catching += dt;
       if (this.catching > 0.06) {
         this.fall('edge');
@@ -299,7 +373,7 @@ export class Riding {
 
     // Edges resist sideways movement.
     const heel = board && this.onHeel ? 0.88 : 1;
-    const carve = spec.hold * (0.55 + 0.45 * Math.abs(this.edge)) * heel * (1 - 0.42 * firm) * (0.72 + 0.28 * groomed);
+    const carve = spec.hold * driven * (0.55 + 0.45 * Math.abs(this.bite)) * heel * (1 - 0.42 * firm) * (0.72 + 0.28 * groomed);
     const scrape = G * 0.66 * (1 - 0.35 * firm) * (1 + 0.15 * (1 - groomed));
     aside = toward(aside, 0, (carve + (scrape - carve) * Math.abs(this.slide)) * dt);
 
@@ -309,12 +383,12 @@ export class Riding {
     const wedge = G * 0.34 * this.plough * (1 - 0.3 * firm) * clamp(1.25 - v / 22, 0.45, 1);
     // Held across the hill, a board or skis must not creep along it.
     const held = G * 0.3 * Math.abs(this.slide);
-    along = toward(along, 0, (glide + wedge + held + Math.abs(this.edge) * 0.35 + drag * along * along) * dt);
+    along = toward(along, 0, (glide + wedge + held + Math.abs(this.bite) * 0.35 * (1 + this.deep) + drag * along * along) * dt);
     if (input.boost) along += Math.sign(along || 1) * 3.2 * this.tuning.boostStrength * dt;
     if (extras.suit) along += Math.sign(along || 1) * 0.7 * dt;
 
     // Along the flat: pole pushes on skis, one foot out on a board.
-    if (input.tuck && !input.brake && v < spec.pushUpTo && along > -0.2) {
+    if (input.tuck && !brake && v < spec.pushUpTo && along > -0.2) {
       const before = this.push;
       this.push += dt / spec.pushPeriod;
       if (this.push >= 1) this.push -= 1;
@@ -335,11 +409,14 @@ export class Riding {
       this.heading += Math.PI;
       this.backwards = !this.backwards;
       this.edge = -this.edge;
+      this.bite = -this.bite;
     }
 
+    const climbing = this.vy;
     this.move(dt, 1);
     this.followSnow(dt, input.tuck);
-    if (this.grounded) this.hitTree();
+    this.load += (clamp(1 + (this.vy - climbing) / dt / G, 0, 3) - this.load) * ease(14, dt);
+    if (this.grounded) this.hitTree(dt);
   }
 
   /** Splits the speed into along and across the gear (positive to its right). */
@@ -389,16 +466,37 @@ export class Riding {
     this.events.push({ type: 'takeoff' });
   }
 
-  private hitTree(): void {
-    const tree = this.ground.treeAt(this.pos.x, this.pos.z);
+  private hitTree(dt: number): void {
+    const tree = this.ground.treeAt(this.pos.x, this.pos.z, BOUGHS_M);
     if (!tree) return;
     const dx = this.pos.x - tree.x;
     const dz = this.pos.z - tree.z;
     const d = Math.max(1e-3, Math.hypot(dx, dz));
+    if (d >= tree.reach) {
+      // In among the branches: they drag, more the deeper in.
+      const hard = 1 - (d - tree.reach) / BOUGHS_M;
+      const v = this.speed;
+      if (v < 2) return;
+      this.speed = v - Math.min(v, 2.4 * hard * dt);
+      if (this.brushWait > 0) return;
+      this.brushWait = 0.4;
+      const right = -dx * -Math.cos(this.heading) - dz * Math.sin(this.heading);
+      this.events.push({ type: 'brush', side: right >= 0 ? 1 : -1, hard });
+      return;
+    }
     this.pos = { x: tree.x + (dx / d) * (tree.reach + 0.05), z: tree.z + (dz / d) * (tree.reach + 0.05) };
     this.y = this.ground.heightAt(this.pos.x, this.pos.z);
     const into = -(this.vx * dx + this.vz * dz) / d;
-    if (into <= 0.5 || this.bumpWait > 0) return;
+    if (into <= 0.5 || this.bumpWait > 0) {
+      // Stopped against it: shuffle round on the side the slope goes, not be held there by the hill.
+      if (this.speed < 1.5) {
+        const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
+        const way = (dz * slopeX - dx * slopeZ) / d > 0 ? 1 : -1;
+        this.vx += (-dz / d) * way * 3 * dt;
+        this.vz += (dx / d) * way * 3 * dt;
+      }
+      return;
+    }
     this.bumpWait = 0.7;
     this.vx = this.vx * 0.35 + (dx / d) * 1.2;
     this.vz = this.vz * 0.35 + (dz / d) * 1.2;
@@ -470,13 +568,18 @@ export class Riding {
     }
     // What was left of the turn is scrubbed off as a skid.
     this.slide = clamp(off / SLIDE_ANGLE, -1, 1);
-    this.speed *= extras.suit ? 1.03 : 0.98;
+    // Landing hard costs speed: the gear is driven in, deeper in soft snow.
+    const { groomed } = this.ground.surfaceAt(this.pos.x, this.pos.z);
+    const driven = 0.16 * Math.max(0, impact - 2.5) ** 1.15 * (1.35 - 0.5 * groomed);
+    this.speed = this.speed * (extras.suit ? 1.03 : 0.98) - Math.min(this.speed * 0.3, driven);
+    this.load = 1 + clamp(impact / 4, 0, 2);
     this.events.push({
       type: 'land',
       spinDeg: Math.abs(halves) * 180,
       grabbed,
       switched: halves % 2 !== 0,
       airTime: this.airTime,
+      impact,
     });
   }
 
@@ -555,6 +658,8 @@ export class Riding {
     }
     this.down = DOWN_S;
     this.edge = this.slide = this.plough = this.push = this.pivot = this.catching = 0;
+    this.bite = this.deep = this.turnHeld = 0;
+    this.driving = false;
     this.slideWay = 0;
     this.speed *= 0.7;
     this.events.push({ type: 'fall', cause });
