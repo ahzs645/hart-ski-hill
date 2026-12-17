@@ -39,7 +39,7 @@ The site uses a relative base (`./`) and resolves every hill file from `import.m
 
 ### 3D ride
 
-- **Real ground to the horizon**: the hill's 2 m terrain, joined without a step to a 16 m grid of the 5.7 km around it, with 31,587 trees, 675 houses and the roads in a 2.4 km square. Trees stand where NRCan's LiDAR surface shows their tops (`scripts/treetops.py`); heights above 8 m are drawn at half, because the models look coarse when stretched.
+- **Real ground to the horizon**: the hill's 2 m terrain, joined without a step to a 16 m grid of the 5.7 km around it, with 29,444 trees, 675 houses and the roads in a 2.4 km square. Trees stand where NRCan's LiDAR surface shows their tops (`scripts/treetops.py`); heights above 8 m are drawn at half, because the models look coarse when stretched.
 - **Snow**: grooves that follow each run, powder beside them, and the marks the rider leaves. Runs are marked by poles in their difficulty colour.
 - **Light**: one low sun with live shadows near the rider and baked ones beyond, haze that takes the colour of the sky behind it, sun rays, glow, contact shading and a light colour grade. The sun's bearing is chosen for the look and is further north than a real ski-season sun.
 - **Light and weather on demand** (`RideConditions`, `world/atmosphere.ts`): a host can put the sun anywhere, below the horizon included, give the colour of the sun's and the sky's light, and choose clear, overcast, rain or snow, the cloud and the visibility. The sky dome, the haze, the lights and the long baked shadows (baked again for each sun) all follow; dusk is dark; at night a moon (`RideConditions.moon`: its place and strength) takes over as the sun goes down, a dim cool light that casts the shadows (the long baked ones again for it), with the exposure opened a little as an eye adapts, so the snow reads a soft blue-grey against dark trees and the run stays rideable; cloud hides and dims it. Overcast is soft, without hard shadows; snow and rain fall round the eye, still visible by night. A change takes effect at the next picture without starting anything again. The ride's own conditions (`RIDE_CONDITIONS`) are the look above, unchanged.
@@ -132,8 +132,9 @@ public/hills/hart-highlands/
   buildings.geojson        surrounding building footprints (optional layer)
   roads.geojson            surrounding road/track lines (optional layer)
   surroundings.bin         360 × 360 cells at 16 m: ground, tree cover, tree height
-  trees.bin                31,587 trees: position, height, crown
+  trees.bin                29,444 trees: position, height, crown
   neighbourhood.json       houses and roads in the 2.4 km square
+public/hills/revelstoke/   the same for Revelstoke Mountain Resort, a large hill (below), plus areas.geojson
 ```
 
 ### Using it in another app
@@ -153,7 +154,7 @@ None is included. Tracks put in `public/music/` play on the ride, and a hill can
 
 The look of the ride is modelled on [Bonvo Ride](https://bonvo.ski), a commercial product. None of its code, models, images or music is here.
 
-The address can say where to start: `?view=ride` opens the ride, `?run=<OpenStreetMap way>` the top of that run (`src/openAt.ts`).
+The address can say where to start: `?view=ride` opens the ride, `?run=<OpenStreetMap way>` the top of that run (`src/openAt.ts`), and `?hill=<id>` which package of `public/hills` this app opens (`hart-highlands` without it).
 
 ## Hill package format
 
@@ -161,7 +162,8 @@ A hill lives in `public/hills/<id>/` and is loaded by `loadHill(url)`, where `ur
 
 - `format`, `id`, `name`, `shortName?`, `region?`, `operator?`, `website?`, `wikidata?`, `center {lon, lat}`.
 - `terrain`: `file`, `width`, `height`, `encoding: "int16-decimetres"`, `baseElevation` (metres), `pixelSize` (metres), `utm {zone, northern, west, north}` for the grid's north-west corner, `bounds`, and `stats`.
-- `runs` / `lifts`: `{ file }` pointing at GeoJSON `LineString` collections. Runs are ordered top → bottom; lifts are ordered base → top. Optional run properties `widthM` and `moguls: true` (from OSM `width` and a mogul `piste:grooming`) override the usual width and add moguls. Feature properties include `id`, `difficulty` (runs) or `aerialway` (lifts), optional `name`, `lengthM`, `dropM`/`riseM`, elevations and `osmWayId`.
+- `runs` / `lifts`: `{ file }` pointing at GeoJSON `LineString` collections. Runs are ordered top → bottom; lifts are ordered base → top. Optional run properties `widthM` and `moguls: true` (from OSM `width` and a mogul `piste:grooming`) override the usual width and add moguls; `gladed: true` (OSM `gladed=yes`) is a run skied among its trees, ungroomed, whose trees the ride leaves standing; `park: true` a snow park. Feature properties include `id`, `difficulty` (runs) or `aerialway` (lifts), optional `name`, `lengthM`, `dropM`/`riseM`, elevations and `osmWayId`. A chair lift or gondola is drawn with a higher cable than a drag lift and no tow bars; a magic carpet as a belt on the snow.
+- `areas?`: `{ file }` MultiPolygon GeoJSON of glades, parks and open slopes mapped as areas (closed ways and multipolygon relations), with `id`, `osmId`, `osmType`, `kind` (`glade`, `park` or `slope`), `name` and `difficulty`. Written only when a hill has any.
 - `boundary?`: `{ file }` Polygon GeoJSON.
 - `forest?`: `{ file }` Polygon GeoJSON.
 - `buildings?`: `{ file }` Polygon GeoJSON with `id`, `osmWayId`, optional `name`, `building` and `heightM` properties (drawn on the 2D map and extruded as simple flat-shaded blocks in 3D).
@@ -179,12 +181,16 @@ A hill lives in `public/hills/<id>/` and is loaded by `loadHill(url)`, where `ur
 
   `image` is resolved relative to `public/hills/<id>/`. If `bounds` is omitted, the image is drawn stretched across the terrain grid extent. If the image fails to load, the map falls back to the terrain background.
 
+- `surroundings?`: `{ file, grid, cellM, x, z }`: `grid` × `grid` cells of `cellM` from local (`x`, `z`): Int16 decimetre ground, then Uint8 cover (percent), then Uint8 mean canopy height (quarter metres). `noLidar?` gives, for each reading, the share HRDEM had no LiDAR for: there the ground is NRCan's MRDEM 30 m and the cover none.
+- `trees?`: `{ file, count, x, z, spanM }` and, only when not the default, `unitM` (metres in one step of a tree's place; 0.05 unless given, so a square of up to 3,276 m; Revelstoke's 0.125 holds 8,191 m), `cellM` (the cells the trees were found in; 1 m unless given) and, when a cap applies, `found` and `most` (how many were found, and the most kept, an even thinning; never cut silently). Each tree is 6 bytes: Uint16 x and z in steps of `unitM` from (`x`, `z`), Uint8 height (1/5 m), Uint8 crown radius (1/10 m).
+- `neighbourhood?`: `{ file }` JSON of houses and roads in local metres.
+
 Terrain heights are decoded as `baseElevation + int16 / 10` with a 2D array of `width * height` little-endian values row-major from north to south. Coordinates in the runtime model are local metres: `x` east from the grid's west edge, `z` south from the grid's north edge.
 
 ### Adding a hill
 
 1. Write its config and build its package (_Building a hill package_, below), or provide the files above under `public/hills/<id>/`.
-2. Add an option/entry point that calls `loadHill` with the addresses of its files (`src/main.ts` loads `hart-highlands`).
+2. Open it with `?hill=<id>` (`src/main.ts`), or call `loadHill` with the addresses of its files from an app of your own.
 3. Every data source used has an attribution entry in `hill.json`; a config lists its own.
 
 ## Building a hill package
@@ -198,10 +204,10 @@ Everything that belongs to one hill is in its config, `scripts/hills/<id>.json`;
 | `osm.boundaryWay` | The OpenStreetMap way that is the hill's boundary (`landuse=winter_sports`); the terrain grid is cut around it |
 | `osm.bbox` | `{west, south, east, north}` of the OpenStreetMap extract; `osm.source` describes it in `hill.json` |
 | `projection` | `{utmZone, northern}`: the UTM zone the DEM is in and the hill is laid out in |
-| `dem` | `resolutionM`, the `tiles` (URLs of bare-earth GeoTIFFs in that zone) and the `bbox` to mosaic them over, and `source`, which describes them in `hill.json` |
+| `dem` | `resolutionM`, the `tiles` (URLs of bare-earth GeoTIFFs in that zone) and the `bbox` to mosaic them over, and `source`, which describes them in `hill.json`; or `from: "hrdem"`, for NRCan's HRDEM 1 m ground averaged onto `resolutionM` over the `bbox` (where LiDARBC does not cover the hill) |
 | `terrain` | `pixelM` (the grid's spacing, a whole number of DEM cells) and `marginM` (ground kept past the boundary) |
 | `surroundings` | `spanM` and `cellM` of the land around (a square centred on the hill), and `canopyCellM`, how finely its cover is measured |
-| `trees` | `spanM` of the square in which every tree is placed, at most 3,276 m (a tree's place is a Uint16 in 1/20 m) |
+| `trees` | `spanM` of the square in which every tree is placed, at most 65,535 × `unitM`; `unitM` (0.05 unless given), `cellM` (the cells trees are found in, 1 unless given) and `most` (a cap, written into `hill.json` with the count found) |
 | `attribution` | The entries for `hill.json` of the OSM and DEM sources. HRDEM's is added by `build_surroundings.py`, which reads it |
 | `skimap` | Optional: a ski map image's `image`, `attribution`, `bounds` and `note`, written into `hill.json` only when the image is in the package folder. Name one only with a licence for it |
 
@@ -215,18 +221,45 @@ uv run scripts/build_surroundings.py <id> --osm /path/to/extracts/osm.json
 
 `build-hill.mjs` writes `hill.json` from scratch and the terrain and GeoJSON files; `build_surroundings.py` then adds `surroundings.bin`, `trees.bin` and `neighbourhood.json` from NRCan's HRDEM, read over HTTP, and their entries and attribution in `hill.json`. `--out <dir>` on both writes elsewhere. `HILL_OSM` and `HILL_DEM` may stand for `--osm` and `--dem`. The DEM's own keys must name the config's UTM zone (NAD83, NAD83(CSRS) or WGS 84); a DEM in another zone is refused.
 
-The trees are found by `scripts/treetops.py`: the tops of NRCan's HRDEM canopy (1 m surface minus 1 m ground), found in the survey's own cells rather than warped first, 3 m and taller, with a search radius that grows with the tree and flat roofs left out; their crowns are a rule of height, not surveyed. PGMaps (`scripts/ski-hills/build_forest.py` there) imports the same file: its map of a hill with a package draws this package's `trees.bin`, and for any other hill finds its trees with the same rules, so the map and the ride agree about where the trees are.
+The trees are found by `scripts/treetops.py`: the tops of NRCan's HRDEM canopy (1 m surface minus 1 m ground), found in the survey's own cells rather than warped first, 3 m and taller, with a search radius that grows with the tree, flat roofs left out, and overhead wires left out (below); their crowns are a rule of height, not surveyed.
+
+**Wires.** In HRDEM's canopy an overhead wire is a ridge three to five cells wide along a street or lane, and the tops found on it make straight rows of "trees". A top is taken for a wire when, in a ring 2 to 6 m out, the canopy still above 0.4 of its height lies along one axis (the doubled angles of those cells agree, `|mean e^2iθ| ≥ 0.6`), on both sides of it (at least a quarter of them each side), and fills at most 0.4 of the ring; flat roofs are not counted as canopy round it. A crown falls away in every direction, and a wood has canopy all round. Tuned on Hart against LiDARBC's sharper 2024 surface, on the 1 m cells: it takes 330 of 2,841 tops in the test area (about half of those on the wire rows; wires that branch to the houses are missed), 6 of which had a LiDARBC tree top within 1.5 m, so the share of tops on a LiDARBC tree rises from 50.4% to 56.8% and the share of LiDARBC tree tops found falls from 46.3% to 46.1%. On 2 m cells it takes 182 of 2,556, one of them a tree; at Revelstoke (2 m cells) it takes 264 of 242,454 tops in the boundary's box, all on straight street lines in the town. PGMaps (`scripts/ski-hills/build_forest.py` there) imports the same file: its map of a hill with a package draws this package's `trees.bin`, and for any other hill finds its trees with the same rules, so the map and the ride agree about where the trees are.
 
 ### A large hill
 
-Hart is small (a 598 × 554 m grid). These scripts take a large hill's config, but its package would not yet be one the ride can use. Revelstoke, for instance, would still need:
+Hart is small (a 598 × 554 m grid). Revelstoke is large (a 1,432 × 1,218 grid at 4 m, 5.7 × 4.9 km, 1,880 m of relief, 340,148 trees over 7.7 km), and the same code carries both; nothing in it names either.
 
-- **Terrain in pieces.** One `terrain.bin` at 2 m over Revelstoke's boundary (about 5.4 × 4.6 km) is some 6.5 million heights (13 MB), and the ride makes a vertex of every one (`world/ground.ts`). It would need the grid in tiles, or levels of detail, in the format and in the ride; `build-hill.mjs` warns past 4 million cells. Int16 decimetres hold 3,276 m of relief, enough for any hill in Canada.
-- **Land around it sized to it.** `surroundings.spanM` is a square centred on the hill; it must be larger than the hill itself, and `surroundings.bin` grows with its square.
-- **A tree format and a cap.** `trees.bin` places a tree in a Uint16 of 1/20 m, so its square is at most 3,276 m across; a large hill's trees need a coarser unit or tiles. PGMaps finds about 270,000 trees in the box 900 m past Revelstoke's boundary, even in 2 m cells; the ride would need a cap or levels of detail, as the map has (48,000 a file, in an order where any first part is an even forest).
-- **A DEM to cover it.** A 1 m DEM over the whole hill is read into memory at once; the `dem.tiles` for it must be found (LiDARBC's index, for British Columbia), and where there is no LiDARBC a DEM made from HRDEM's ground, which this does not do yet.
-- **An OpenStreetMap extract past the API's limit.** The API's map call stops at 50,000 nodes; a large box needs Overpass.
-- **Its own tests.** `hartRide.test.ts` rides every Hart run; a new hill needs the same.
+- **The package.** The terrain's spacing is a config's (`terrain.pixelM`; Revelstoke's 4 m keeps `terrain.bin` to 3.5 MB). Its trees go in steps of `trees.unitM` (0.125 m, for a square to 8,191 m), found in 2 m cells, all kept under a cap of 400,000 that is written into `hill.json`. The land round it reaches 15.4 km at 32 m; where HRDEM has no LiDAR (22% of that square) the ground is MRDEM's and the cover none. The whole package is 6.6 MB.
+- **The ground** (`world/ground.ts`): a hill of up to 300,000 heights is one mesh of all of them, as Hart always was; a larger one is drawn in tiles of 64 cells, each stepping 1, 2, 4, 8 or 16 cells as its distance from the rider grows (within 360 m, 800 m, 1.7 km, 3.6 km and beyond), with skirts that hide the step between neighbours, made a few at a time (1.5 ms a frame) and kept for a while once made.
+- **The run field** (`world/runField.ts`): a hill that fits one 640 m square has one field of all of it; a larger one a 640 m field round the rider, at the same half metre, the next one built a segment at a time (2 ms a frame) once the rider is 150 m from the centre and swapped in whole, so the grip and the grooves are the same as from a field of the whole hill (tested cell for cell). Physics asking outside it gets a field made there at once.
+- **The trees** (`world/forest.ts`): kept in 128 m cells and looked at only within reach, nearest first. Where more than 80,000 could stand in reach at once, those past 500 m are thinned by one even share for the hill (worked out from the densest place), and the kinds of tree are brought up to date one a frame. Clearing the runs and lifts asks only the stretches of line near each tree (`LineReach`), with the same answers as measuring to every line.
+- **The 2D map and minimap** shade the ground no finer than the hill's own grid and space the contours to at most 100 over the hill (5 m at Hart, 25 m at Revelstoke).
+- **Measured on this Mac** (Apple GPU, Chrome, 1400 × 900, the ride's own picture, a scripted rider down Pitch Black, 2,975 m and 1,167 m of drop, about 3½ minutes): frame time median 16.7 ms, 95th percentile 16.7, 99th 16.8, 6 frames of 12,353 over 20 ms (worst 33 ms); a glade (Big Woody) 16.7 / 16.8 with none over 20 ms. The ride is ready 4.8 s after the page asks (Hart 0.9 s). The JS heap after a collection was 83 MB (261 MB with the typed arrays it holds) on the dev build; between collections it reaches 900 MB, mostly the run field windows let go.
+
+What is still not done, for a hill larger than this one or for any hill:
+
+- **The extracts.** The OSM API's map call stops at 50,000 nodes (Revelstoke's box is 25,708); a larger box needs Overpass. A 1 m DEM over a large hill is read whole into memory; Revelstoke's comes from HRDEM at 4 m.
+- **The trees past the cap.** A square past 8,191 m, or more than the cap, needs tiles of trees, which the format does not have.
+- **The ride's look far off.** Past the run field round the rider (about 300 m ahead) a groomed run is drawn as powder; past 500 m the trees are thinned; the land past 2.6 km is the coarse ground.
+- **Lifts.** Chairs and cabins are not modelled: the rider rides a lift along the snow under its cable, at the drag lift's speed.
+
+## Revelstoke data and provenance
+
+The Revelstoke Mountain Resort package in `public/hills/revelstoke/` was built from `scripts/hills/revelstoke.json` the same way:
+
+| Source | What it provides | Licence |
+| --- | --- | --- |
+| [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) | Runs, lifts, glades and parks (ways and multipolygon relations), the hill's boundary (way 475720359), forest, buildings and roads, read as PGMaps' map reads them; names are OpenStreetMap's | ODbL 1.0 |
+| [NRCan HRDEM mosaic](https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b) | The hill's ground (1 m DTM averaged to 4 m), the land round it, and the trees (1 m surface minus ground, in 2 m cells). Under the hill it is LiDAR flown for BC's Riverine Floodplain mapping in 2019 (the lower two thirds) and for the Golden project in 2021 (the upper mountain), by HRDEM's project footprints; LiDARBC has only the 2019 floodplain sheet here (082l100), which covers about two thirds of the hill | Open Government Licence – Canada |
+| [NRCan MRDEM 30 m](https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da) | Ground of the land round the hill where HRDEM has no LiDAR (22% of the 15.4 km square) | Open Government Licence – Canada |
+
+Hill summary: 1,248 ha within the boundary, from 474 m to 2,354 m (1,880 m of relief on the grid inside the boundary), 90 run ways (20 easy, 35 intermediate, 27 advanced, 8 expert; 88.3 km, longest 8,141 m), 3 gladed runs and 21 areas (19 glades), 7 lifts (two gondola sections, three chairs, two carpets; 7.5 km). Files: `terrain.bin` 3.5 MB, `trees.bin` 2.0 MB (340,148 trees, all kept), `surroundings.bin` 0.9 MB (480 × 480 at 32 m), `roads.geojson` 199 kB, `runs.geojson` 78 kB, `neighbourhood.json` 36 kB, `areas.geojson` 31 kB, `buildings.geojson` 25 kB, `forest.geojson` 6 kB, `lifts.geojson` 5 kB, `hill.json` 4 kB, `boundary.geojson` 3 kB: 6.6 MB in all.
+
+```bash
+uv run scripts/fetch_sources.py revelstoke --dir /path/to/extracts    # the OSM API's map call, and HRDEM's ground at 4 m
+npm run data:hill -- revelstoke --osm /path/to/extracts/osm.json --dem /path/to/extracts/dem.tif
+uv run scripts/build_surroundings.py revelstoke --osm /path/to/extracts/osm.json
+```
 
 ## Hart Highlands data and provenance
 
@@ -254,7 +287,7 @@ Attribution for every source is embedded in `hill.json` and rendered in the app'
 
 ## Testing
 
-- `npm test` runs the Vitest unit suite: coordinate projection, terrain heightfield sampling/slope, hill package loading, router routing (summit → base descent, base → summit lift, cross-trail traverse), the trees, the land around the hill, the run field, baked shadows, snow tracks, the rider's joints, the handling of board and skis, a ride down every Hart run on both, and the ride's things as numbers (`rideParts.test.ts`: scenery bounds and counts, the rider's parts numbered alike in every pose, zero matrices for what is not shown, the spray).
+- `npm test` runs the Vitest unit suite: coordinate projection, terrain heightfield sampling/slope, hill package loading, router routing (summit → base descent, base → summit lift, cross-trail traverse), the trees, the land around the hill, the run field, baked shadows, snow tracks, the rider's joints, the handling of board and skis, a ride down every Hart run on both, the large hill (`largeHill.test.ts`: Revelstoke's package, routes from the summit to the base and back up by lift, rides on board and skis down its longest run, a blue, a black and every glade, slowly among the trees; `world/largeHill.test.ts`: run field windows cell for cell against a whole field, ground tiles, the tree line index against measuring to every run), and the ride's things as numbers (`rideParts.test.ts`: scenery bounds and counts, the rider's parts numbered alike in every pose, zero matrices for what is not shown, the spray).
 - `npm run smoke` serves `dist/` on an ephemeral port, opens it in headless Chromium via `playwright-core`, and checks:
   - trail map canvas, hill stats, terrain metadata, run/lift lists and default planned route with elevation profile;
   - feature selection, base → summit lift routing, map point picking, swap/clear/find route, layer toggles (including buildings & roads), the trees on the winter map;
@@ -265,6 +298,7 @@ Attribution for every source is embedded in `hill.json` and rendered in the app'
   - zero console errors, page errors, failed requests or HTTP error responses.
 - Screenshots are written to `artifacts/` (`smoke-map.png`, `smoke-map-detail.png`, `smoke-ride-school.png`, `smoke-ride.png`, `smoke-mobile.png`, `smoke-mobile-ride.png`). Both `dist/` and `artifacts/` are git-ignored.
 - Chrome is discovered from `CHROME_PATH`, standard install paths, or a Playwright browser cache; set `CHROME_PATH` if needed.
+- `?measure` in the address hands the ride to a measuring script as `window.hartRide` (its rider, ground, controls and picture), for frame times on a scripted ride; nothing else reads it.
 
 ## Design notes and limits
 

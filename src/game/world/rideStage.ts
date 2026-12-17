@@ -19,6 +19,7 @@ import {
 import { Atmosphere } from './atmosphere';
 import { Forest } from './forest';
 import { createGround, type RideGroundMesh } from './ground';
+import type { RunField } from './runField';
 import { Precipitation } from './precipitation';
 import { RideLight } from './light';
 import { PostPipeline } from './post';
@@ -51,6 +52,8 @@ export class RideStage implements RideRenderer {
   private readonly precipitation = new Precipitation();
   private readonly bakedSun = new THREE.Vector3();
   private lastDraw = 0;
+  /** Where the ground's tiles were last brought up to date in one go. */
+  private readonly groundAt = new THREE.Vector2(Infinity, Infinity);
 
   constructor({ canvas, hill, world, lowPower, conditions }: RideRendererSetup) {
     this.canvas = canvas;
@@ -115,6 +118,10 @@ export class RideStage implements RideRenderer {
     rim?.material.color.copy(atmosphere.haze).lerp(atmosphere.horizon, 0.5);
   }
 
+  setField(field: RunField): void {
+    this.ground.setField(field);
+  }
+
   setGear(gear: Gear): void {
     this.rider.setGear(gear);
   }
@@ -171,6 +178,10 @@ export class RideStage implements RideRenderer {
     this.camera.lookAt(this.target.set(target.x, target.y, target.z));
     this.sky.position.copy(this.camera.position);
     this.light.follow(rider.x, rider.y, rider.z);
+    // A jump to another place (a respawn, a new run) brings every tile up to date at once.
+    const jumped = Math.hypot(rider.x - this.groundAt.x, rider.z - this.groundAt.y) > 200;
+    this.ground.follow(rider.x, rider.z, jumped);
+    this.groundAt.set(rider.x, rider.z);
     this.forest.update(rider.x, rider.z);
     this.forest.keepInSight(this.camera, riderInView ? this.chest.set(rider.x, rider.y + CHEST_M, rider.z) : null);
     const now = performance.now();

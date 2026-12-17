@@ -49,13 +49,37 @@ ROAD_WIDTH_M = {"trunk": 12, "primary": 11, "secondary": 9, "tertiary": 8, "resi
                 "unclassified": 7, "service": 4, "track": 3.5}
 
 
-def read(kind, crs, west, north, span, size):
-    with rasterio.open(HRDEM.format(kind)) as src, WarpedVRT(src, crs=crs, resampling=Resampling.bilinear) as vrt:
+# NRCan's 30 m ground, Canada-wide: the land past HRDEM's LiDAR, which a large view reaches.
+MRDEM = "/vsicurl/https://canelevation-dem.s3.ca-central-1.amazonaws.com/mrdem-30/mrdem-30-dtm.tif"
+MRDEM_ATTRIBUTION = {
+    "id": "mrdem",
+    "name": "Natural Resources Canada MRDEM 30 m",
+    "data": "Ground of the land around the hill where HRDEM has no LiDAR",
+    "licence": "Open Government Licence - Canada",
+    "url": "https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da",
+}
+GAPS = {}  # what was read, and the share of it HRDEM has no LiDAR for
+
+
+def warped(url, crs, west, north, span, size):
+    with rasterio.open(url) as src, WarpedVRT(src, crs=crs, resampling=Resampling.bilinear) as vrt:
         window = from_bounds(west, north - span, west + span, north, vrt.transform)
-        band = vrt.read(1, window=window, out_shape=(size, size), masked=True, resampling=Resampling.average)
-    if np.ma.getmaskarray(band).any():
-        raise SystemExit(f"HRDEM {kind} has gaps in this area")
-    return band.filled(0).astype("float32")
+        return vrt.read(1, window=window, out_shape=(size, size), masked=True, resampling=Resampling.average)
+
+
+def read(kind, crs, west, north, span, size, holes=None):
+    """HRDEM's ground or surface. Where it has no LiDAR: the ground from MRDEM, and `holes` marked."""
+    band = warped(HRDEM.format(kind), crs, west, north, span, size)
+    missing = np.ma.getmaskarray(band)
+    if not missing.any():
+        return band.filled(0).astype("float32")
+    GAPS[f"{kind} at {span / size:g} m"] = round(float(missing.mean()), 4)
+    if holes is not None:
+        holes |= missing
+    coarse = warped(MRDEM, crs, west, north, span, size)
+    if np.ma.getmaskarray(coarse)[missing].any():
+        raise SystemExit(f"Neither HRDEM nor MRDEM has ground for all of this area")
+    return np.where(missing, coarse.filled(0), band.filled(0)).astype("float32")
 
 
 def config_of(hill):
@@ -74,10 +98,15 @@ def main():
     SPAN_M, CELL_M = config["surroundings"]["spanM"], config["surroundings"]["cellM"]  # the whole view
     fine = config["surroundings"]["canopyCellM"]  # canopy is measured this fine, then averaged
     TREE_SPAN_M = config["trees"]["spanM"]  # the part where each tree is placed
+    # A tree's place is a Uint16 in steps of unitM (1/20 m unless a config says otherwise), its trees are
+    # found in cells of cellM (1 m), and at most `most` are kept (all unless a config says otherwise).
+    unit = config["trees"].get("unitM", 0.05)
+    tree_cell = config["trees"].get("cellM", 1)
+    most = config["trees"].get("most")
     if SPAN_M % CELL_M or CELL_M % fine:
         raise SystemExit("surroundings.spanM must be whole cells, and cellM whole canopy cells")
-    if TREE_SPAN_M * 20 > 65535:
-        raise SystemExit("trees.bin places a tree in 1/20 m as a Uint16: trees.spanM can be at most 3276 m")
+    if TREE_SPAN_M / unit > 65535:
+        raise SystemExit(f"trees.bin places a tree in steps of {unit} m as a Uint16: trees.spanM can be at most {65535 * unit:g} m")
     meta_path = args.hill / "hill.json"
     meta = json.loads(meta_path.read_text())
     terrain = meta["terrain"]
@@ -94,9 +123,11 @@ def main():
     x0, z0 = mid_x - SPAN_M / 2, mid_z - SPAN_M / 2
     west, north = utm["west"] + x0 - CELL_M / 2, utm["north"] - z0 + CELL_M / 2
     ground = read("dtm", crs, west, north, SPAN_M, n)
-    g4 = read("dtm", crs, west, north, SPAN_M, SPAN_M // fine)
-    s4 = read("dsm", crs, west, north, SPAN_M, SPAN_M // fine)
-    canopy4 = np.clip(s4 - g4, 0, 45)
+    holes = np.zeros((SPAN_M // fine, SPAN_M // fine), bool)
+    g4 = read("dtm", crs, west, north, SPAN_M, SPAN_M // fine, holes)
+    s4 = read("dsm", crs, west, north, SPAN_M, SPAN_M // fine, holes)
+    # No LiDAR, no trees known: the cover there is none.
+    canopy4 = np.where(holes, 0, np.clip(s4 - g4, 0, 45))
     k = CELL_M // fine
     blocks = canopy4.reshape(n, k, n, k)
     cover = (blocks > 2.5).mean(axis=(1, 3))
@@ -145,15 +176,21 @@ def main():
 
     # ---- single trees: the tops the one detector finds (treetops.py), clear of the houses ----
     t_west, t_north = utm["west"] + tx0, utm["north"] - tz0
-    east, north, heights, crown, missing = trees_in(crs, t_west, t_north - TREE_SPAN_M, t_west + TREE_SPAN_M, t_north)
+    east, north, heights, crown, missing = trees_in(crs, t_west, t_north - TREE_SPAN_M, t_west + TREE_SPAN_M, t_north, tree_cell)
     if missing:
         print(f"{missing:.1%} of the tree area has no LiDAR, and so no trees")
     x, z = east - t_west, t_north - north
     roofs = unary_union([Polygon([(x, -z) for x, z in b]).buffer(2.5) for b in buildings])
     keep = ~contains_xy(roofs, x + tx0, -(z + tz0)) if buildings else np.ones(len(x), bool)
     x, z, heights, crown = x[keep], z[keep], heights[keep], crown[keep]
+    found = len(x)
+    if most is not None and found > most:
+        # An even thinning, never the trees of one corner: a seeded draw, kept in the file's order.
+        kept = np.sort(np.random.default_rng(1).choice(found, most, replace=False))
+        x, z, heights, crown = x[kept], z[kept], heights[kept], crown[kept]
+        print(f"{found} trees found, {most} kept (trees.most)")
     rec = np.zeros(len(x), dtype=TREE_RECORD)
-    rec["x"], rec["z"] = np.round(x * 20), np.round(z * 20)
+    rec["x"], rec["z"] = np.round(x / unit), np.round(z / unit)
     rec["h"], rec["r"] = np.round(np.minimum(heights, 50) * 5), np.round(crown * 10)
 
     heights_dm = np.round((ground - terrain["baseElevation"]) * 10).astype("<i2")
@@ -165,8 +202,20 @@ def main():
 
     meta["surroundings"] = {"file": "surroundings.bin", "grid": n, "cellM": CELL_M, "x": x0, "z": z0}
     meta["trees"] = {"file": "trees.bin", "count": len(rec), "x": tx0, "z": tz0, "spanM": TREE_SPAN_M}
+    # Only what differs from the format's defaults is written, so an older package reads as it always has.
+    if "unitM" in config["trees"]:
+        meta["trees"]["unitM"] = unit
+    if "cellM" in config["trees"]:
+        meta["trees"]["cellM"] = tree_cell
+    if most is not None:
+        meta["trees"]["found"] = found
+        meta["trees"]["most"] = most
+    if GAPS:
+        meta["surroundings"]["noLidar"] = GAPS
     meta["neighbourhood"] = {"file": "neighbourhood.json"}
-    meta["attribution"] = [a for a in meta["attribution"] if a["id"] != "hrdem"] + [HRDEM_ATTRIBUTION]
+    meta["attribution"] = [a for a in meta["attribution"] if a["id"] not in ("hrdem", "mrdem")] + [HRDEM_ATTRIBUTION]
+    if GAPS:
+        meta["attribution"].append(MRDEM_ATTRIBUTION)
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     print(f"{len(rec)} trees (median {np.median(heights):.1f} m), {len(buildings)} buildings, {len(roads)} roads, "
           f"cover {cover.mean():.0%}, ground {ground.min():.0f}-{ground.max():.0f} m")

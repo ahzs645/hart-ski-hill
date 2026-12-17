@@ -28,8 +28,10 @@ const NEAR_MARGIN_M = 500;
 const NEAR_CELL_M = 2;
 /** Outside the hill the ground is 16 m cells: shade over that distance or every cell shows. */
 const COARSE_STEP = 8;
-const CONTOUR_M = 5;
-const INDEX_CONTOUR_M = 25;
+/** Contours every 5 m, with every fifth drawn as an index; a mountain gets them wider apart. */
+const CONTOUR_STEPS_M = [5, 10, 25, 50, 100];
+/** No more contours than this over the hill's ground. */
+const MOST_CONTOURS = 100;
 /** Heights are stretched for the shading only; a 50 m hill is nearly flat to the light. */
 const RELIEF = 2.1;
 
@@ -129,7 +131,8 @@ class WinterBasemap {
         -NEAR_MARGIN_M,
         terrain.localWidth + NEAR_MARGIN_M * 2,
         terrain.localHeight + NEAR_MARGIN_M * 2,
-        NEAR_CELL_M,
+        // Never finer than the hill's own grid.
+        Math.max(NEAR_CELL_M, terrain.pixelSize),
         true,
       ),
     );
@@ -209,14 +212,15 @@ class WinterBasemap {
         high = Math.max(high, h);
       }
     }
-    for (let level = Math.ceil(low / CONTOUR_M) * CONTOUR_M; level < high; level += CONTOUR_M) {
+    const step = CONTOUR_STEPS_M.find((m) => (high - low) / m <= MOST_CONTOURS) ?? CONTOUR_STEPS_M[CONTOUR_STEPS_M.length - 1];
+    for (let level = Math.ceil(low / step) * step; level < high; level += step) {
       const pieces = contourAt(half, c2, r2, level + 0.001);
       const path = new Path2D();
       for (let i = 0; i < pieces.length; i += 4) {
         path.moveTo(x + pieces[i] * cell * 2, z + pieces[i + 1] * cell * 2);
         path.lineTo(x + pieces[i + 2] * cell * 2, z + pieces[i + 3] * cell * 2);
       }
-      this.contours.push({ path, index: level % INDEX_CONTOUR_M === 0 });
+      this.contours.push({ path, index: level % (step * 5) === 0 });
     }
   }
 

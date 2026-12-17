@@ -1,0 +1,163 @@
+{
+  "format": 1,
+  "id": "revelstoke",
+  "name": "Revelstoke Mountain Resort",
+  "shortName": "Revelstoke",
+  "region": "Revelstoke, British Columbia, Canada",
+  "operator": null,
+  "website": "https://www.revelstokemountainresort.com/",
+  "wikidata": "Q7317881",
+  "center": {
+    "lon": -118.119763,
+    "lat": 50.9660496
+  },
+  "terrain": {
+    "file": "terrain.bin",
+    "width": 1432,
+    "height": 1218,
+    "encoding": "int16-decimetres",
+    "baseElevation": 441.3,
+    "pixelSize": 4,
+    "utm": {
+      "zone": 11,
+      "northern": true,
+      "west": 417958,
+      "north": 5649394
+    },
+    "bounds": {
+      "west": -118.1689683,
+      "south": 50.9465102,
+      "east": -118.0864051,
+      "north": 50.9910643
+    },
+    "stats": {
+      "minElevation": 474.2,
+      "maxElevation": 2354.2,
+      "reliefM": 1879.9,
+      "meanElevation": 1560.3,
+      "gridMinElevation": 441.4,
+      "gridMaxElevation": 2454.7,
+      "areaM2": 12482639,
+      "areaHa": 1248.26,
+      "areaAcres": 3084.5,
+      "meanSlopeDeg": 22.1,
+      "steepestSlopeDegP95": 38.2,
+      "maxSlopeDeg": 77.9,
+      "gridWidth": 1432,
+      "gridHeight": 1218,
+      "gridSpacingM": 4,
+      "gridExtentM": {
+        "width": 5724,
+        "height": 4868
+      }
+    }
+  },
+  "boundary": {
+    "file": "boundary.geojson"
+  },
+  "forest": {
+    "file": "forest.geojson"
+  },
+  "buildings": {
+    "file": "buildings.geojson"
+  },
+  "roads": {
+    "file": "roads.geojson"
+  },
+  "runs": {
+    "file": "runs.geojson"
+  },
+  "lifts": {
+    "file": "lifts.geojson"
+  },
+  "areas": {
+    "file": "areas.geojson"
+  },
+  "stats": {
+    "runs": 90,
+    "runsByDifficulty": {
+      "easy": 20,
+      "intermediate": 35,
+      "advanced": 27,
+      "expert": 8,
+      "other": 0
+    },
+    "lifts": 7,
+    "liftsByType": {
+      "chair_lift": 3,
+      "magic_carpet": 2,
+      "gondola": 2
+    },
+    "totalPisteM": 88263.8,
+    "totalPisteKm": 88.26,
+    "totalLiftM": 7468.3,
+    "longestRunM": 8141.2,
+    "longestRunOsmWayId": 373396458,
+    "maxLiftRiseM": 899.8,
+    "verticalDropM": 1879.9,
+    "summitElevation": 2354.2,
+    "baseElevation": 474.2,
+    "areaHa": 1248.26,
+    "areaAcres": 3084.5
+  },
+  "attribution": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap contributors",
+      "data": "Ski runs, lifts, glades, hill boundary, forest, buildings and surrounding roads",
+      "licence": "Open Database License (ODbL) 1.0",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "hrdem-ground",
+      "name": "Natural Resources Canada HRDEM mosaic",
+      "data": "Bare-earth terrain elevation (1 m ground averaged to a 4 m grid)",
+      "licence": "Open Government Licence - Canada",
+      "url": "https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b"
+    },
+    {
+      "id": "hrdem",
+      "name": "Natural Resources Canada HRDEM mosaic",
+      "data": "Surrounding ground, and trees found in the 1 m surface minus ground",
+      "licence": "Open Government Licence - Canada",
+      "url": "https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b"
+    },
+    {
+      "id": "mrdem",
+      "name": "Natural Resources Canada MRDEM 30 m",
+      "data": "Ground of the land around the hill where HRDEM has no LiDAR",
+      "licence": "Open Government Licence - Canada",
+      "url": "https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da"
+    }
+  ],
+  "sources": {
+    "osm": "OpenStreetMap API extract (map call) for the Revelstoke Mountain Resort area",
+    "dem": "NRCan HRDEM 1 m mosaic ground (DTM), averaged to 4 m in NAD83 / UTM zone 11N (EPSG:26911); under the hill it is LiDAR flown for BC's Riverine Floodplain mapping in 2019 and for the Golden project in 2021 (HRDEM's project footprints)"
+  },
+  "surroundings": {
+    "file": "surroundings.bin",
+    "grid": 480,
+    "cellM": 32,
+    "x": -4818.0,
+    "z": -5246.0,
+    "noLidar": {
+      "dtm at 32 m": 0.2181,
+      "dtm at 8 m": 0.2247,
+      "dsm at 8 m": 0.2246
+    }
+  },
+  "trees": {
+    "file": "trees.bin",
+    "count": 340148,
+    "x": -978.0,
+    "z": -1406.0,
+    "spanM": 7680,
+    "unitM": 0.125,
+    "cellM": 2,
+    "found": 340148,
+    "most": 400000
+  },
+  "neighbourhood": {
+    "file": "neighbourhood.json"
+  }
+}

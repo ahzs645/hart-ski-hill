@@ -3,7 +3,7 @@
 import type { Hill } from '../../hill/loadHill';
 import type { HillTree } from '../../terrain/surroundings';
 import type { Rail, RideGround } from '../riding';
-import { surfaceIn, type RunField } from './runField';
+import { surfaceIn, type RunField, type RunFields } from './runField';
 import { shapedHeight, type SnowShape } from './snowShapes';
 
 const TREE_CELL = 12;
@@ -14,10 +14,10 @@ type Spot = { x: number; z: number; reach: number };
 
 export function createRideGround(
   hill: Pick<Hill, 'terrain'>,
-  made: { field: RunField; shapes: SnowShape[]; trees: HillTree[]; rails: Rail[] },
+  made: { field: RunField; fields?: RunFields; shapes: SnowShape[]; trees: HillTree[]; rails: Rail[] },
 ): RideGround {
   const { terrain } = hill;
-  const { field, shapes } = made;
+  const { field, fields, shapes } = made;
   const grid = new Map<string, Spot[]>();
   const key = (cx: number, cz: number) => `${cx},${cz}`;
   for (const tree of made.trees) {
@@ -41,7 +41,7 @@ export function createRideGround(
         slopeZ: slopeZ + (h(0, STANCE_M) - h(0, -STANCE_M)) / (2 * STANCE_M),
       };
     },
-    surfaceAt: (x, z) => surfaceIn(field, x, z),
+    surfaceAt: (x, z) => (fields ? fields.surfaceAt(x, z) : surfaceIn(field, x, z)),
     clamp: (p) => terrain.clampToExtent(p, 5),
     treeAt(x, z) {
       const cx = Math.floor(x / TREE_CELL);

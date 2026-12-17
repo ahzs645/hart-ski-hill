@@ -1,4 +1,9 @@
-/** The snow surface: the hill's 2 m grid, the seam around it, and 5.8 km of land beyond. */
+/**
+ * The snow surface: the hill's own grid, the seam around it, and the land beyond. A hill of up to
+ * `WHOLE_GROUND_CELLS` heights is one mesh of every height; a larger one is drawn in tiles, each as
+ * fine as its distance from the rider needs (`TerrainTiles`), with skirts that hide the step between
+ * a fine tile and a coarse one.
+ */
 
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
@@ -13,6 +18,22 @@ import { bakeSun } from './sunBake';
 import type { SnowTracks } from './tracks';
 
 const FOREST = new THREE.Color('#4d5f5c');
+/** Up to this many heights, the hill is one mesh of all of them, as it always was. */
+export const WHOLE_GROUND_CELLS = 300_000;
+/** A tile's side, in the hill's cells. */
+export const TILE_CELLS = 64;
+/** How many cells a tile's vertices step at a distance (metres) from the rider: finest within the first. */
+export const TILE_DETAIL: readonly { withinM: number; step: number }[] = [
+  { withinM: 360, step: 1 },
+  { withinM: 800, step: 2 },
+  { withinM: 1700, step: 4 },
+  { withinM: 3600, step: 8 },
+  { withinM: Infinity, step: 16 },
+];
+/** Time a frame may spend making tiles, ms. */
+const TILE_BUDGET_MS = 1.5;
+/** Tile meshes kept made beyond those in use, so turning back makes none again. */
+const TILE_CACHE = 400;
 const SNOWY_FOREST = new THREE.Color('#8d97a6');
 
 function hash(x: number, z: number): number {
@@ -191,21 +212,184 @@ export interface GroundOptions {
   paintSize: number;
   /** The light to bake and glint by; the ride's own when absent. */
   atmosphere?: Atmosphere;
+  /** Where the rider starts, for the first tiles of a large hill. */
+  start?: { x: number; z: number };
 }
 
-/** The ground, and a way to bake its long shadows again when the sun moves (`Atmosphere`). */
-export type RideGroundMesh = THREE.Group & { rebakeSun(sun: { x: number; y: number; z: number }): void };
+/**
+ * The ground, a way to bake its long shadows again when the sun moves (`Atmosphere`), to give it the
+ * run field round the rider on a large hill, and to keep its tiles as fine as the rider's place needs.
+ */
+export type RideGroundMesh = THREE.Group & {
+  rebakeSun(sun: { x: number; y: number; z: number }): void;
+  setField(field: RunField): void;
+  /** All at once when `now`, as when the ride starts or the rider is moved. */
+  follow(x: number, z: number, now?: boolean): void;
+};
+
+/** Which step a tile's vertices take at a distance from the rider. */
+export function tileStep(distanceM: number): number {
+  return TILE_DETAIL.find(({ withinM }) => distanceM < withinM)!.step;
+}
+
+/** The rows or columns a tile of `step` uses from `from` to `to`, both edges always included. */
+export function tileLines(from: number, to: number, step: number): number[] {
+  const lines: number[] = [];
+  for (let i = from; i < to; i += step) lines.push(i);
+  lines.push(to);
+  return lines;
+}
+
+/**
+ * The hill's grid in tiles: each made when first needed at the step its distance asks for, and kept
+ * for a while after. `follow` changes the tiles that need another step, the nearest first, within a
+ * frame's budget, so the ground is never rebuilt in one frame.
+ */
+class TerrainTiles {
+  readonly group = new THREE.Group();
+  private readonly cols: number;
+  private readonly rows: number;
+  private readonly meshes: THREE.Mesh[] = [];
+  private readonly steps: number[] = [];
+  private readonly made = new Map<string, { geometry: THREE.BufferGeometry; used: number }>();
+  private frame = 0;
+
+  constructor(
+    private readonly terrain: Terrain,
+    private readonly land: Hill['land'],
+    material: THREE.Material,
+  ) {
+    this.group.name = 'terrain';
+    this.cols = Math.ceil((terrain.width - 1) / TILE_CELLS);
+    this.rows = Math.ceil((terrain.height - 1) / TILE_CELLS);
+    for (let i = 0; i < this.cols * this.rows; i++) {
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
+      mesh.name = `terrain-tile-${i}`;
+      mesh.receiveShadow = true;
+      this.meshes.push(mesh);
+      this.steps.push(0);
+      this.group.add(mesh);
+    }
+  }
+
+  /** Brings every tile to the step its distance from (x, z) asks for; all at once when `now`. */
+  follow(x: number, z: number, now = false): void {
+    this.frame++;
+    const p = this.terrain.pixelSize;
+    const wanted: { tile: number; step: number; distance: number }[] = [];
+    for (let tr = 0; tr < this.rows; tr++) {
+      for (let tc = 0; tc < this.cols; tc++) {
+        const tile = tr * this.cols + tc;
+        const x0 = tc * TILE_CELLS * p;
+        const z0 = tr * TILE_CELLS * p;
+        const side = TILE_CELLS * p;
+        const distance = Math.hypot(Math.max(x0 - x, 0, x - x0 - side), Math.max(z0 - z, 0, z - z0 - side));
+        const step = tileStep(distance);
+        if (step !== this.steps[tile]) wanted.push({ tile, step, distance });
+      }
+    }
+    wanted.sort((a, b) => a.distance - b.distance);
+    const until = performance.now() + TILE_BUDGET_MS;
+    for (const { tile, step } of wanted) {
+      if (!now && performance.now() > until) break;
+      this.meshes[tile].geometry = this.geometry(tile, step);
+      this.steps[tile] = step;
+    }
+    for (let tile = 0; tile < this.meshes.length; tile++) {
+      const entry = this.made.get(`${tile}:${this.steps[tile]}`);
+      if (entry) entry.used = this.frame;
+    }
+    if (this.made.size > this.meshes.length + TILE_CACHE) this.forget();
+  }
+
+  /** Lets go of the longest-unused tile meshes not in use. */
+  private forget(): void {
+    const unused = [...this.made.entries()]
+      .filter(([key]) => {
+        const [tile, step] = key.split(':').map(Number);
+        return this.steps[tile] !== step;
+      })
+      .sort((a, b) => a[1].used - b[1].used);
+    for (const [key, { geometry }] of unused.slice(0, this.made.size - this.meshes.length - TILE_CACHE / 2)) {
+      geometry.dispose();
+      this.made.delete(key);
+    }
+  }
+
+  private geometry(tile: number, step: number): THREE.BufferGeometry {
+    const key = `${tile}:${step}`;
+    const known = this.made.get(key);
+    if (known) return known.geometry;
+    const { terrain, land } = this;
+    const p = terrain.pixelSize;
+    const tc = tile % this.cols;
+    const tr = Math.floor(tile / this.cols);
+    const cs = tileLines(tc * TILE_CELLS, Math.min((tc + 1) * TILE_CELLS, terrain.width - 1), step);
+    const rs = tileLines(tr * TILE_CELLS, Math.min((tr + 1) * TILE_CELLS, terrain.height - 1), step);
+    const n = cs.length * rs.length;
+    const edge = 2 * (cs.length + rs.length) - 4;
+    const positions = new Float32Array((n + edge) * 3);
+    const normals = new Float32Array((n + edge) * 3);
+    const colors = new Float32Array((n + edge) * 3).fill(1);
+    const indices: number[] = [];
+    const d = step * p;
+    let v = 0;
+    const put = (c: number, r: number, drop: number) => {
+      const x = c * p;
+      const z = r * p;
+      const nx = land.elevationAt(x - d, z) - land.elevationAt(x + d, z);
+      const nz = land.elevationAt(x, z - d) - land.elevationAt(x, z + d);
+      const len = Math.hypot(nx, 2 * d, nz);
+      positions.set([x, terrain.heights[r * terrain.width + c] - drop, z], v * 3);
+      normals.set([nx / len, (2 * d) / len, nz / len], v * 3);
+      colors.set([0.93, 0.95, 1], v * 3);
+      return v++;
+    };
+    for (const r of rs) for (const c of cs) put(c, r, 0);
+    const at = (i: number, j: number) => j * cs.length + i;
+    for (let j = 1; j < rs.length; j++) {
+      for (let i = 1; i < cs.length; i++) {
+        const a = at(i - 1, j - 1);
+        const b = at(i, j - 1);
+        const c = at(i - 1, j);
+        const e = at(i, j);
+        indices.push(a, c, b, b, c, e);
+      }
+    }
+    // A skirt hangs from the edge, deep enough to close the gap to a coarser neighbour.
+    const drop = d * 0.6 + 1;
+    const rim: number[] = [];
+    for (let i = 0; i < cs.length; i++) rim.push(at(i, 0));
+    for (let j = 1; j < rs.length; j++) rim.push(at(cs.length - 1, j));
+    for (let i = cs.length - 2; i >= 0; i--) rim.push(at(i, rs.length - 1));
+    for (let j = rs.length - 2; j > 0; j--) rim.push(at(0, j));
+    const low = rim.map((k) => put(Math.round(positions[k * 3] / p), Math.round(positions[k * 3 + 2] / p), drop));
+    for (let k = 0; k < rim.length; k++) {
+      const a = rim[k];
+      const b = rim[(k + 1) % rim.length];
+      indices.push(a, low[k], b, b, low[k], low[(k + 1) % rim.length]);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, v * 3), 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals.subarray(0, v * 3), 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors.subarray(0, v * 3), 3));
+    geometry.setIndex(indices);
+    geometry.computeBoundingSphere();
+    this.made.set(key, { geometry, used: this.frame });
+    return geometry;
+  }
+}
 
 export function createGround(
   hill: Hill,
-  { field, shapes, trees, tracks, paintSize, atmosphere }: GroundOptions,
+  { field, shapes, trees, tracks, paintSize, atmosphere, start }: GroundOptions,
 ): RideGroundMesh {
   const { terrain, land } = hill;
   const span = hill.meta.trees?.spanM ?? Math.max(terrain.localWidth, terrain.localHeight);
   const origin = new THREE.Vector2(hill.meta.trees?.x ?? 0, hill.meta.trees?.z ?? 0);
 
   const fieldTexture = new THREE.DataTexture(
-    Uint16Array.from(field.data, THREE.DataUtils.toHalfFloat),
+    field.half ?? Uint16Array.from(field.data, THREE.DataUtils.toHalfFloat),
     field.width,
     field.height,
     THREE.RGBAFormat,
@@ -213,12 +397,15 @@ export function createGround(
   );
   fieldTexture.magFilter = fieldTexture.minFilter = THREE.LinearFilter;
   fieldTexture.needsUpdate = true;
+  const fieldOrigin = new THREE.Vector2(field.x ?? 0, field.z ?? 0);
+  const fieldSize = new THREE.Vector2((field.width - 1) * field.cellM, (field.height - 1) * field.cellM);
 
   const sunDir = atmosphere?.sunDir ?? SUN_DIR;
   const paint = paintGround(hill, trees, origin, span, paintSize, sunDir);
   const material = createSnowMaterial({
     field: fieldTexture,
-    fieldSize: new THREE.Vector2((field.width - 1) * field.cellM, (field.height - 1) * field.cellM),
+    fieldSize,
+    fieldOrigin,
     paint: paint.texture,
     paintOrigin: origin,
     paintSpan: span,
@@ -228,7 +415,24 @@ export function createGround(
     sunDir,
   });
 
-  const group = Object.assign(new THREE.Group(), { rebakeSun: (sun: { x: number; y: number; z: number }) => paint.rebake(sun) });
+  let tiles: TerrainTiles | null = null;
+  const group: RideGroundMesh = Object.assign(new THREE.Group(), {
+    rebakeSun: (sun: { x: number; y: number; z: number }) => paint.rebake(sun),
+    setField(next: RunField) {
+      const image = fieldTexture.image as { data: Uint16Array; width: number; height: number };
+      fieldTexture.image = {
+        data: next.half ?? Uint16Array.from(next.data, THREE.DataUtils.toHalfFloat),
+        width: next.width,
+        height: next.height,
+      } as typeof image;
+      fieldTexture.needsUpdate = true;
+      fieldOrigin.set(next.x ?? 0, next.z ?? 0);
+      fieldSize.set((next.width - 1) * next.cellM, (next.height - 1) * next.cellM);
+    },
+    follow(x: number, z: number, now = false) {
+      tiles?.follow(x, z, now);
+    },
+  });
   group.name = 'ground';
   const push = (s: Surface, x: number, y: number, z: number, step: number, tint: THREE.Color | null = null) => {
     const nx = land.elevationAt(x - step, z) - land.elevationAt(x + step, z);
@@ -241,18 +445,24 @@ export function createGround(
   const empty = (): Surface => ({ positions: [], normals: [], colors: [], indices: [] });
   const quad = (s: Surface, a: number, b: number, c: number, d: number) => s.indices.push(a, c, b, b, c, d);
 
-  // The hill itself.
-  const inner = empty();
-  for (let r = 0; r < terrain.height; r++) {
-    for (let c = 0; c < terrain.width; c++) {
-      push(inner, c * terrain.pixelSize, terrain.heights[r * terrain.width + c], r * terrain.pixelSize, terrain.pixelSize);
-      if (r > 0 && c > 0) {
-        const d = r * terrain.width + c;
-        quad(inner, d - terrain.width - 1, d - terrain.width, d - 1, d);
+  // The hill itself: every height in one mesh, or tiles as fine as their distance needs.
+  if (terrain.width * terrain.height <= WHOLE_GROUND_CELLS) {
+    const inner = empty();
+    for (let r = 0; r < terrain.height; r++) {
+      for (let c = 0; c < terrain.width; c++) {
+        push(inner, c * terrain.pixelSize, terrain.heights[r * terrain.width + c], r * terrain.pixelSize, terrain.pixelSize);
+        if (r > 0 && c > 0) {
+          const d = r * terrain.width + c;
+          quad(inner, d - terrain.width - 1, d - terrain.width, d - 1, d);
+        }
       }
     }
+    group.add(toMesh(inner, material, 'terrain'));
+  } else {
+    tiles = new TerrainTiles(terrain, land, material);
+    tiles.follow(start?.x ?? terrain.localWidth / 2, start?.z ?? terrain.localHeight / 2, true);
+    group.add(tiles.group);
   }
-  group.add(toMesh(inner, material, 'terrain'));
 
   // Shaped snow is finer than the hill's grid, so it gets a mesh of its own on top.
   for (const patch of shapedSnow(terrain, shapes)) {

@@ -25,7 +25,7 @@ import { MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, typ
 import { standingTrees } from './world/forest';
 import { createRideGround } from './world/rideGround';
 import { createRideStage } from './world/rideStage';
-import { buildRunField } from './world/runField';
+import { groomedLines, RunFields } from './world/runField';
 import { shapedHeight, snowShapes, type SnowShape } from './world/snowShapes';
 import { parkRails } from './world/village';
 
@@ -228,6 +228,14 @@ function escapeHtml(text: string): string {
 }
 
 /** Timer with tenths, as used by the ride HUD (m:ss.t). */
+/** Who the ground and trees are from, short, from the package's attribution (LiDARBC, NRCan). */
+function groundCredits(hill: Hill): string {
+  const short = (a: { id: string; name: string }) =>
+    a.id === 'lidarbc' ? 'LiDARBC' : /natural resources canada/i.test(a.name) ? 'NRCan' : a.name;
+  const names = (hill.meta.attribution ?? []).filter((a) => a.id !== 'osm').map(short);
+  return [...new Set(names)].join(' · ');
+}
+
 function formatTimer(seconds: number): string {
   const total = Math.max(0, seconds);
   const minutes = Math.floor(total / 60);
@@ -254,6 +262,7 @@ export class RideView {
   private minimapStill: HTMLCanvasElement | null = null;
   private readonly ground: RideGround;
   private readonly shapes: SnowShape[];
+  private readonly fields: RunFields;
   private readonly ride: Riding;
   private controls!: RideControls;
   private touch = false;
@@ -450,7 +459,7 @@ export class RideView {
       <div class="ride-hud ride-hud-attribution">
         <span>© OpenStreetMap contributors</span>
         <span class="attribution-sep">·</span>
-        <span>LiDARBC · NRCan</span>
+        <span>${escapeHtml(groundCredits(hill))}</span>
         <button type="button" class="hud-info-btn" data-action="pause" aria-label="Controls and options" title="Controls &amp; options (Esc)">i</button>
       </div>
       <div class="ride-pause" hidden>
@@ -554,17 +563,16 @@ export class RideView {
     });
 
     // The ride and its picture are made from one reading of the hill.
+    const fields = new RunFields(groomedLines(hill.runs), hill.terrain.localWidth, hill.terrain.localHeight);
     const world: RideWorld = {
-      field: buildRunField(
-        hill.runs.map((run) => ({ line: run.local, ...groomingOf(run) })),
-        hill.terrain.localWidth,
-        hill.terrain.localHeight,
-      ),
+      field: fields.field,
+      fields,
       shapes: snowShapes(hill.runs),
       trees: standingTrees(hill),
       rails: parkRails(hill),
     };
     this.shapes = world.shapes;
+    this.fields = fields;
     this.ground = createRideGround(hill, world);
     this.ride = new Riding(this.ground, this.tuning);
     this.stage = (options.renderer ?? createRideStage)({
@@ -574,6 +582,8 @@ export class RideView {
       lowPower: this.lowPower,
       conditions: options.conditions ?? RIDE_CONDITIONS,
     });
+    // `?measure` in the address hands the ride to a measuring script (README, "Testing"); nothing else reads it.
+    if (new URLSearchParams(location.search).has('measure')) Object.assign(window, { hartRide: this });
 
     let gear: Gear = 'board';
     try {
@@ -1750,6 +1760,8 @@ export class RideView {
   /** Marks the snow under the board or skis: a thin deep line on edge, a wide scrape when sideways. */
   private pressTracks(): void {
     this.stage.moveTracks(this.ride.pos.x, this.ride.pos.z);
+    // On a large hill the run field follows the rider, a little of the next one built each frame.
+    if (this.fields.follow(this.ride.pos.x, this.ride.pos.z)) this.stage.setField?.(this.fields.field);
     const here = { x: this.ride.pos.x, z: this.ride.pos.z, heading: this.ride.heading };
     const from = this.lastTrack;
     this.lastTrack = this.ride.grounded || this.onLift ? here : null;

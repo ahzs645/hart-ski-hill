@@ -1,0 +1,37 @@
+{
+  "id": "revelstoke",
+  "shortName": "Revelstoke",
+  "region": "Revelstoke, British Columbia, Canada",
+  "out": "public/hills/revelstoke",
+  "osm": {
+    "boundaryWay": 475720359,
+    "bbox": { "west": -118.172, "south": 50.944, "east": -118.083, "north": 50.994 },
+    "source": "OpenStreetMap API extract (map call) for the Revelstoke Mountain Resort area"
+  },
+  "projection": { "utmZone": 11, "northern": true },
+  "dem": {
+    "from": "hrdem",
+    "resolutionM": 4,
+    "bbox": { "west": -118.175, "south": 50.943, "east": -118.08, "north": 50.995 },
+    "source": "NRCan HRDEM 1 m mosaic ground (DTM), averaged to 4 m in NAD83 / UTM zone 11N (EPSG:26911); under the hill it is LiDAR flown for BC's Riverine Floodplain mapping in 2019 and for the Golden project in 2021 (HRDEM's project footprints)"
+  },
+  "terrain": { "pixelM": 4, "marginM": 150 },
+  "surroundings": { "spanM": 15360, "cellM": 32, "canopyCellM": 8 },
+  "trees": { "spanM": 7680, "unitM": 0.125, "cellM": 2, "most": 400000 },
+  "attribution": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap contributors",
+      "data": "Ski runs, lifts, glades, hill boundary, forest, buildings and surrounding roads",
+      "licence": "Open Database License (ODbL) 1.0",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "hrdem-ground",
+      "name": "Natural Resources Canada HRDEM mosaic",
+      "data": "Bare-earth terrain elevation (1 m ground averaged to a 4 m grid)",
+      "licence": "Open Government Licence - Canada",
+      "url": "https://open.canada.ca/data/en/dataset/0fe65119-e96e-4a57-8bfe-9d9245fba06b"
+    }
+  ]
+}

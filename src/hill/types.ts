@@ -101,6 +101,8 @@ export interface SurroundingsMeta {
   /** Local metres of the first grid point. */
   x: number;
   z: number;
+  /** The share of each reading HRDEM had no LiDAR for: its ground came from MRDEM there, and no cover. */
+  noLidar?: Record<string, number>;
 }
 
 /** Single trees found in the LiDAR canopy. */
@@ -110,6 +112,13 @@ export interface TreesMeta {
   x: number;
   z: number;
   spanM: number;
+  /** Metres in one step of a tree's place: 0.05 (1/20 m) unless given, so a square of up to 3,276 m. */
+  unitM?: number;
+  /** The cells the trees were found in, metres: 1 unless given. */
+  cellM?: number;
+  /** When a cap applies: how many were found, and the most kept (an even thinning). */
+  found?: number;
+  most?: number;
 }
 
 /** Houses and roads around the hill, already in local metres as [x, z] pairs. */
@@ -135,6 +144,8 @@ export interface HillMeta {
   roads?: { file: string };
   runs: { file: string };
   lifts: { file: string };
+  /** Glades, parks and open slopes mapped as areas rather than lines. */
+  areas?: { file: string };
   skimap?: SkimapConfig | null;
   surroundings?: SurroundingsMeta;
   trees?: TreesMeta;
@@ -161,6 +172,19 @@ export interface RunInfo {
   /** Set only when the data gives them. */
   widthM?: number;
   moguls?: boolean;
+  /** Skied among the trees, ungroomed: its trees stand. */
+  gladed?: boolean;
+}
+
+/** A glade, park or open slope mapped as an area. */
+export interface AreaInfo {
+  id: string;
+  osmId: number;
+  kind: 'glade' | 'park' | 'slope';
+  name: string | null;
+  difficulty: string;
+  /** Each piece: its outline, then any holes, in local metres. */
+  local: Vec2[][][];
 }
 
 export interface LiftInfo {

@@ -5,6 +5,7 @@ import { HillProjection } from './projection';
 import { Terrain } from '../terrain/terrain';
 import { decodeTrees, Land, Surroundings, type HillTree } from '../terrain/surroundings';
 import type {
+  AreaInfo,
   BoundaryInfo,
   BuildingInfo,
   HillMeta,
@@ -32,6 +33,8 @@ export interface Hill {
   projection: HillProjection;
   runs: RunInfo[];
   lifts: LiftInfo[];
+  /** Glades, parks and open slopes mapped as areas; none for a package without `areas`. */
+  areas: AreaInfo[];
   boundary: BoundaryInfo | null;
   forest: Vec2[][];
   buildings: BuildingInfo[];
@@ -49,6 +52,7 @@ export interface HillRawBundle {
   forestGeo?: unknown;
   buildingsGeo?: unknown;
   roadsGeo?: unknown;
+  areasGeo?: unknown;
   skimapUrl?: string | null;
   surroundingsBuffer?: ArrayBuffer | null;
   treesBuffer?: ArrayBuffer | null;
@@ -144,6 +148,23 @@ export function buildHill(bundle: HillRawBundle): Hill {
       endElevation,
       ...(num(props.widthM) > 0 ? { widthM: num(props.widthM) } : {}),
       ...(props.moguls === true ? { moguls: true } : {}),
+      ...(props.gladed === true ? { gladed: true } : {}),
+    });
+  }
+
+  const areas: AreaInfo[] = [];
+  for (const feature of asFeatures(bundle.areasGeo)) {
+    const props = feature.properties ?? {};
+    const geometry = (feature as { geometry?: { type?: string; coordinates?: unknown } }).geometry;
+    const pieces = (geometry?.type === 'Polygon' ? [geometry.coordinates] : geometry?.type === 'MultiPolygon' ? geometry.coordinates : []) as [number, number][][][];
+    const kind = str(props.kind);
+    areas.push({
+      id: str(props.id) ?? `area-${num(props.osmId)}`,
+      osmId: num(props.osmId),
+      kind: kind === 'glade' || kind === 'park' ? kind : 'slope',
+      name: str(props.name),
+      difficulty: str(props.difficulty) ?? 'unknown',
+      local: pieces.map((rings) => rings.map((ring) => ring.map(([lon, lat]) => projection.toLocal(lon, lat)))),
     });
   }
 
@@ -273,6 +294,7 @@ export function buildHill(bundle: HillRawBundle): Hill {
     projection,
     runs,
     lifts,
+    areas,
     boundary,
     forest,
     buildings,
@@ -315,6 +337,7 @@ export async function loadHill(url: (file: string) => string): Promise<Hill> {
     surroundingsBuffer,
     treesBuffer,
     neighbourhood,
+    areasGeo,
   ] = await Promise.all([
     fetchBuffer(url(meta.terrain.file)),
     fetchJson(url(meta.runs.file)),
@@ -326,6 +349,7 @@ export async function loadHill(url: (file: string) => string): Promise<Hill> {
     meta.surroundings ? fetchBuffer(url(meta.surroundings.file)) : Promise.resolve(null),
     meta.trees ? fetchBuffer(url(meta.trees.file)) : Promise.resolve(null),
     meta.neighbourhood ? fetchOptionalJson(url(meta.neighbourhood.file)) : Promise.resolve(null),
+    meta.areas ? fetchOptionalJson(url(meta.areas.file)) : Promise.resolve(null),
   ]);
   const skimapUrl = meta.skimap ? url(meta.skimap.image) : null;
   return buildHill({
@@ -340,6 +364,7 @@ export async function loadHill(url: (file: string) => string): Promise<Hill> {
     surroundingsBuffer,
     treesBuffer,
     neighbourhood,
+    areasGeo,
     skimapUrl,
   });
 }

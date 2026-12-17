@@ -10,7 +10,7 @@ import type { Hill } from '../hill/loadHill';
 import type { HillTree } from '../terrain/surroundings';
 import type { Gear } from './rider';
 import type { Rail } from './riding';
-import type { RunField } from './world/runField';
+import type { RunField, RunFields } from './world/runField';
 import type { SnowShape } from './world/snowShapes';
 
 /**
@@ -79,8 +79,13 @@ export interface Point3 {
 
 /** The hill as the ride and its picture both need it, worked out once so the two cannot differ. */
 export interface RideWorld {
-  /** Where the groomed snow is, and how firm. */
+  /** Where the groomed snow is, and how firm: the field in use when the ride starts. */
   field: RunField;
+  /**
+   * The same, as the rider moves: one field for a hill that fits one (`whole`), else the window round
+   * the rider (`world/runField.ts`). A renderer is told of each new one by `setField`.
+   */
+  fields: RunFields;
   /** Jumps and moguls: snow shaped on top of the ground. */
   shapes: SnowShape[];
   /** The trees clear of the runs and lifts, at the height they are drawn and hit. */
@@ -162,6 +167,8 @@ export interface RideRenderer {
   lighten(): boolean;
   /** Draws under other light and weather from the next picture, without starting anything again. */
   setConditions(conditions: RideConditions): void;
+  /** On a hill larger than one run field, the field round the rider has moved (`RideWorld.fields`). */
+  setField?(field: RunField): void;
   dispose(): void;
 }
 

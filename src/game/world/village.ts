@@ -172,7 +172,7 @@ export function createHouses(footprints: [number, number][][], land: Land): THRE
 function instanced(
   geometry: THREE.BufferGeometry,
   material: THREE.Material,
-  items: { x: number; y: number; z: number; turn?: number; color?: THREE.Color }[],
+  items: { x: number; y: number; z: number; turn?: number; color?: THREE.Color; tall?: number }[],
   name: string,
 ): THREE.InstancedMesh {
   const mesh = new THREE.InstancedMesh(geometry, material, items.length);
@@ -180,6 +180,7 @@ function instanced(
   items.forEach((item, i) => {
     at.position.set(item.x, item.y, item.z);
     at.rotation.y = item.turn ?? 0;
+    at.scale.set(1, item.tall ?? 1, 1);
     at.updateMatrix();
     mesh.setMatrixAt(i, at.matrix);
     if (item.color) mesh.setColorAt(i, item.color);
@@ -190,6 +191,14 @@ function instanced(
 }
 
 const CABLE_M = 6.1;
+/** Lifts a rider is towed up by on the snow: a bar hangs from their cable. */
+const SURFACE_LIFTS = new Set(['drag_lift', 't-bar', 'j-bar', 'platter', 'rope_tow']);
+/** The cable's height over the snow: a drag lift's, or higher for chairs and cabins. */
+export function cableHeight(aerialway: string): number {
+  if (aerialway === 'gondola' || aerialway === 'cable_car' || aerialway === 'mixed_lift') return 14;
+  if (aerialway === 'chair_lift') return 10;
+  return CABLE_M;
+}
 
 export function createLifts(hill: Hill): THREE.Group {
   const group = new THREE.Group();
@@ -198,7 +207,7 @@ export function createLifts(hill: Hill): THREE.Group {
   const steel = new THREE.MeshStandardMaterial({ color: '#66707c', roughness: 0.5, metalness: 0.5 });
   const dark = new THREE.MeshStandardMaterial({ color: '#2c3138', roughness: 0.6, metalness: 0.3 });
   const cable = new THREE.LineBasicMaterial({ color: '#23262c' });
-  const masts: { x: number; y: number; z: number; turn: number }[] = [];
+  const masts: { x: number; y: number; z: number; turn: number; tall?: number }[] = [];
   const bars: { x: number; y: number; z: number; turn: number }[] = [];
   const huts = new Mesher();
   const timber = new THREE.Color('#6b4a37');
@@ -207,20 +216,34 @@ export function createLifts(hill: Hill): THREE.Group {
     const line = lift.local;
     if (line.length < 2) continue;
     const every = stations(line, 6);
+    if (lift.aerialway === 'magic_carpet') {
+      // A belt on the snow, with no cable.
+      for (let i = 1; i < every.length; i++) {
+        const a = every[i - 1];
+        const b = every[i];
+        const at = (s: typeof a, w: number) => v(s.x - s.tz * w, land.elevationAt(s.x, s.z) + 0.12, s.z + s.tx * w);
+        huts.quad(at(a, -0.6), at(a, 0.6), at(b, 0.6), at(b, -0.6), new THREE.Color('#2c3138'));
+      }
+      continue;
+    }
+    const high = cableHeight(lift.aerialway);
     const spaced = stations(line, Math.max(28, lift.lengthM / Math.max(2, Math.round(lift.lengthM / 42)) - 0.01));
     for (const side of [-0.9, 0.9]) {
-      const points = every.map((s) => v(s.x - s.tz * side, land.elevationAt(s.x, s.z) + CABLE_M, s.z + s.tx * side));
+      const points = every.map((s) => v(s.x - s.tz * side, land.elevationAt(s.x, s.z) + high, s.z + s.tx * side));
       group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), cable));
     }
     // Masts stand beside the track, out of the way of anyone riding up it.
-    for (const s of spaced) masts.push({ x: s.x, y: land.elevationAt(s.x, s.z), z: s.z, turn: Math.atan2(s.tx, s.tz) });
-    for (const s of stations(line, 11)) {
-      bars.push({ x: s.x - s.tz * 0.9, y: land.elevationAt(s.x, s.z) + CABLE_M, z: s.z + s.tx * 0.9, turn: Math.atan2(s.tx, s.tz) });
+    const tall = high === CABLE_M ? undefined : (high + 1) / (CABLE_M + 1);
+    for (const s of spaced) masts.push({ x: s.x, y: land.elevationAt(s.x, s.z), z: s.z, turn: Math.atan2(s.tx, s.tz), tall });
+    if (SURFACE_LIFTS.has(lift.aerialway)) {
+      for (const s of stations(line, 11)) {
+        bars.push({ x: s.x - s.tz * 0.9, y: land.elevationAt(s.x, s.z) + CABLE_M, z: s.z + s.tx * 0.9, turn: Math.atan2(s.tx, s.tz) });
+      }
     }
     for (const [s, back] of [[every[0], -1], [every[every.length - 1], 1]] as const) {
       const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.07, 8, 28), dark);
       wheel.rotation.x = Math.PI / 2;
-      wheel.position.set(s.x, land.elevationAt(s.x, s.z) + CABLE_M, s.z);
+      wheel.position.set(s.x, land.elevationAt(s.x, s.z) + high, s.z);
       wheel.castShadow = true;
       group.add(wheel);
       // The operator's hut goes on whichever side is further from the runs.

@@ -15,8 +15,10 @@ const TILLER_M = 5;
 export interface SnowTextures {
   /** See `RunField`: the last two channels are the direction across, as long as 1 + firmness. */
   field: THREE.Texture;
-  /** Metres covered by the field, from local (0, 0). */
+  /** Metres covered by the field, from `fieldOrigin`. */
   fieldSize: THREE.Vector2;
+  /** Local metres of the field's first cell: (0, 0) for a field of the whole hill. */
+  fieldOrigin?: THREE.Vector2;
   /** Ground paint (roads, forest floor) in rgb and baked sun in alpha, over a square. */
   paint: THREE.Texture;
   paintOrigin: THREE.Vector2;
@@ -34,6 +36,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
     Object.assign(shader.uniforms, {
       uField: { value: t.field },
       uFieldSize: { value: t.fieldSize },
+      uFieldOrigin: { value: t.fieldOrigin ?? new THREE.Vector2() },
       uPaint: { value: t.paint },
       uPaintOrigin: { value: t.paintOrigin },
       uPaintSpan: { value: t.paintSpan },
@@ -51,7 +54,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
         /* glsl */ `#include <common>
         varying vec3 vSnowPos;
         uniform sampler2D uField, uPaint, uTracks;
-        uniform vec2 uFieldSize, uPaintOrigin, uTracksCentre;
+        uniform vec2 uFieldSize, uFieldOrigin, uPaintOrigin, uTracksCentre;
         uniform float uPaintSpan, uTracksSpan;
         uniform vec3 uSunDir;
         float snGroomed, snTrack, snSun, snFirm;
@@ -72,7 +75,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
       .replace(
         '#include <color_fragment>',
         /* glsl */ `#include <color_fragment>
-        vec2 snUv = vSnowPos.xz / uFieldSize;
+        vec2 snUv = (vSnowPos.xz - uFieldOrigin) / uFieldSize;
         vec4 snField = texture2D(uField, snUv);
         float snIn = step(0.0, min(min(snUv.x, snUv.y), min(1.0 - snUv.x, 1.0 - snUv.y)));
         snGroomed = snField.g * snIn;

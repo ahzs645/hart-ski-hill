@@ -372,8 +372,9 @@ for (let row = 0; row < height; row++) {
   }
 }
 const sortedSlopes = [...insideSlopes].sort((a, b) => a - b);
-const insideMin = Math.min(...insideElevations);
-const insideMax = Math.max(...insideElevations);
+// A loop, not a spread: a large hill has more heights than a call takes arguments.
+const insideMin = insideElevations.reduce((a, b) => Math.min(a, b), Infinity);
+const insideMax = insideElevations.reduce((a, b) => Math.max(a, b), -Infinity);
 const terrainStats = {
   minElevation: round(insideMin, 1),
   maxElevation: round(insideMax, 1),
@@ -416,7 +417,7 @@ function makeLineFeature(way, kind) {
   const baseProps = {
     kind,
     osmWayId: way.id,
-    name: tags.name ?? null,
+    name: tags['piste:name'] ?? tags.name ?? null,
     lengthM: round(lengthM, 1),
     startElevation: round(orderedElevs[0], 1),
     endElevation: round(orderedElevs[orderedElevs.length - 1], 1),
@@ -431,6 +432,8 @@ function makeLineFeature(way, kind) {
         ...baseProps,
         id: `run-${way.id}`,
         difficulty: tags['piste:difficulty'] ?? 'unknown',
+        ...(tags.gladed === 'yes' ? { gladed: true } : {}),
+        ...(tags['piste:type'] === 'snow_park' ? { park: true } : {}),
         ...(/mogul/i.test(tags['piste:grooming'] ?? '') ? { moguls: true } : {}),
         ...(Number(tags.width) > 0 ? { widthM: Number(tags.width) } : {}),
         dropM: round(orderedElevs[0] - orderedElevs[orderedElevs.length - 1], 1),
@@ -451,15 +454,98 @@ function makeLineFeature(way, kind) {
   };
 }
 
+// What is a run, a lift and an area is read as PGMaps' map reads it (its scripts/ski-hills/build_hills.py):
+// downhill and snow park pistes; closed ones tagged as areas, glades or parks are areas, not lines.
+const PISTES = new Set(['downhill', 'snow_park']);
+const LIFTS = new Set(['gondola', 'cable_car', 'mixed_lift', 'chair_lift', 'magic_carpet', 'drag_lift', 't-bar', 'j-bar', 'platter', 'rope_tow']);
+const isArea = (way, coords) =>
+  coords.length > 3 &&
+  way.nodes[0] === way.nodes[way.nodes.length - 1] &&
+  (way.tags.area === 'yes' || way.tags.gladed === 'yes' || way.tags['piste:type'] === 'snow_park');
+const nameOf = (tags) => (tags['piste:name'] ?? tags.name ?? '').trim() || null;
+const mostlyInside = (coords) => {
+  const utm = coords.map(([lon, lat]) => lonLatToUtm(lon, lat));
+  return 2 * utm.filter(([x, y]) => pointInPolygon(x, y, hillXs, hillYs)).length >= utm.length;
+};
+const runWays = ways.filter((way) => PISTES.has(way.tags?.['piste:type']) && !isArea(way, wayCoords(way)));
+// Unnamed backcountry descents past the boundary are not the hill's runs: they are not patrolled.
+// A run is its ways of one name, so a named one is kept whole.
+const unnamedPast = new Set(
+  runWays
+    .filter((way) => !nameOf(way.tags) && way.tags['piste:grooming'] === 'backcountry' && !mostlyInside(wayCoords(way)))
+    .map((way) => way.id),
+);
+for (const way of runWays) {
+  if (unnamedPast.has(way.id)) continue;
+  const f = makeLineFeature(way, 'run');
+  if (f) runsFeatures.push(f);
+}
 for (const way of ways) {
-  const tags = way.tags ?? {};
-  if (tags['piste:type']) {
-    const f = makeLineFeature(way, 'run');
-    if (f) runsFeatures.push(f);
-  } else if (tags.aerialway) {
-    const f = makeLineFeature(way, 'lift');
-    if (f) liftsFeatures.push(f);
+  if (!LIFTS.has(way.tags?.aerialway)) continue;
+  const f = makeLineFeature(way, 'lift');
+  if (f) liftsFeatures.push(f);
+}
+
+// Glades, parks and open slopes drawn as areas, from closed ways and from multipolygon relations.
+const ringsOf = (members, role) => {
+  const loose = members
+    .filter((m) => m.type === 'way' && (m.role || 'outer') === role && wayById.has(m.ref))
+    .map((m) => wayCoords(wayById.get(m.ref)));
+  const rings = [];
+  while (loose.length) {
+    let ring = loose.pop();
+    while (ring.length && (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1])) {
+      const end = ring[ring.length - 1];
+      const same = (p) => p[0] === end[0] && p[1] === end[1];
+      const k = loose.findIndex((w) => same(w[0]) || same(w[w.length - 1]));
+      if (k < 0) {
+        ring = [];
+        break;
+      }
+      const [next] = loose.splice(k, 1);
+      ring = ring.concat((same(next[0]) ? next : [...next].reverse()).slice(1));
+    }
+    if (ring.length > 3) rings.push(ring);
   }
+  return rings;
+};
+const wayById = new Map(ways.map((w) => [w.id, w]));
+const areaFeatures = [];
+const areaFeature = (element, kind, polygons) => {
+  const tags = element.tags ?? {};
+  return {
+    type: 'Feature',
+    id: `area-${element.id}`,
+    properties: {
+      id: `area-${element.id}`,
+      osmId: element.id,
+      osmType: element.type,
+      kind: kind === 'snow_park' ? 'park' : tags.gladed === 'yes' ? 'glade' : 'slope',
+      name: nameOf(tags),
+      difficulty: tags['piste:difficulty'] ?? 'unknown',
+    },
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: polygons.map((rings) => rings.map((ring) => ring.map(([lon, lat]) => [roundCoord(lon), roundCoord(lat)]))),
+    },
+  };
+};
+for (const way of ways) {
+  const coords = wayCoords(way);
+  if (PISTES.has(way.tags?.['piste:type']) && isArea(way, coords)) areaFeatures.push(areaFeature(way, way.tags['piste:type'], [[coords]]));
+}
+for (const relation of osm.elements.filter((el) => el.type === 'relation' && PISTES.has(el.tags?.['piste:type']))) {
+  const outers = ringsOf(relation.members ?? [], 'outer');
+  const inners = ringsOf(relation.members ?? [], 'inner');
+  if (!outers.length) continue;
+  const insideRing = (p, ring) => {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      if (ring[i][1] > p[1] !== ring[j][1] > p[1] && p[0] < ((ring[j][0] - ring[i][0]) * (p[1] - ring[i][1])) / (ring[j][1] - ring[i][1]) + ring[i][0]) inside = !inside;
+    }
+    return inside;
+  };
+  areaFeatures.push(areaFeature(relation, relation.tags['piste:type'], outers.map((outer) => [outer, ...inners.filter((hole) => insideRing(hole[0], outer))])));
 }
 
 const forestFeatures = [];
@@ -624,7 +710,7 @@ const hillJson = {
     encoding: 'int16-decimetres',
     baseElevation,
     pixelSize: PIXEL_M,
-    utm: { zone: UTM_ZONE, northern: true, west: westEasting, north: northNorthing },
+    utm: { zone: UTM_ZONE, northern: UTM_NORTHERN, west: westEasting, north: northNorthing },
     bounds: geographicBounds,
     stats: terrainStats,
   },
@@ -634,6 +720,7 @@ const hillJson = {
   roads: { file: 'roads.geojson' },
   runs: { file: 'runs.geojson' },
   lifts: { file: 'lifts.geojson' },
+  ...(areaFeatures.length ? { areas: { file: 'areas.geojson' } } : {}),
   skimap: skimapConfig,
   stats,
   attribution: config.attribution,
@@ -654,6 +741,9 @@ await fs.writeFile(
   path.join(outDir, 'lifts.geojson'),
   JSON.stringify({ type: 'FeatureCollection', features: liftsFeatures }) + '\n',
 );
+if (areaFeatures.length) {
+  await fs.writeFile(path.join(outDir, 'areas.geojson'), JSON.stringify({ type: 'FeatureCollection', features: areaFeatures }) + '\n');
+}
 await fs.writeFile(path.join(outDir, 'boundary.geojson'), JSON.stringify(boundaryCollection) + '\n');
 await fs.writeFile(
   path.join(outDir, 'forest.geojson'),

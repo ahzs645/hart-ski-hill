@@ -80,11 +80,13 @@ export function decodeTrees(meta: TreesMeta, buffer: ArrayBuffer): HillTree[] {
   }
   const view = new DataView(buffer);
   const trees: HillTree[] = [];
+  // Steps in a metre: 20 unless the package says otherwise (`unitM`).
+  const steps = meta.unitM ? 1 / meta.unitM : 20;
   for (let i = 0; i < meta.count; i++) {
     const o = i * TREE_BYTES;
     trees.push({
-      x: meta.x + view.getUint16(o, true) / 20,
-      z: meta.z + view.getUint16(o + 2, true) / 20,
+      x: meta.x + view.getUint16(o, true) / steps,
+      z: meta.z + view.getUint16(o + 2, true) / steps,
       heightM: view.getUint8(o + 4) / 5,
       crownM: view.getUint8(o + 5) / 10,
     });

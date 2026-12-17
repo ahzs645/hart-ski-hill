@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["numpy", "rasterio"]
+# dependencies = ["numpy", "rasterio", "scipy"]
 # ///
 """Fetches the two extracts a hill package is built from, as its config says where they are.
 
@@ -13,7 +13,9 @@
              and relation in it with the whole of each way. The API answers at most 50,000 nodes and
              0.25 square degrees; past that, ask Overpass for the same box.
   dem.tif    the config's dem.tiles (1 m bare-earth GeoTIFFs in its UTM zone; LiDARBC's are OGL-BC)
-             mosaicked over its dem.bbox, read over HTTP a window at a time.
+             mosaicked over its dem.bbox, read over HTTP a window at a time; or, with dem.from "hrdem",
+             NRCan's HRDEM 1 m ground (OGL-Canada) averaged onto dem.resolutionM in the UTM zone, for a
+             hill LiDARBC does not cover. Ground HRDEM lacks is left as nodata and reported.
 
 Then build-hill.mjs and build_surroundings.py, with --osm and --dem pointing here. The extracts never
 go into the repository (README, "Building a hill package").
@@ -24,8 +26,15 @@ import json
 import urllib.request
 from pathlib import Path
 
+import math
+import sys
+
+import numpy as np
 import rasterio
+from rasterio.enums import Resampling
 from rasterio.merge import merge
+from rasterio.transform import from_origin
+from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds
 
 HERE = Path(__file__).resolve().parent.parent
@@ -52,7 +61,27 @@ def main():
         print(f"osm.json: {len(json.loads(body)['elements'])} elements")
         (args.dir / "osm.json").write_bytes(body)
 
-    if args.only in (None, "dem"):
+    if args.only in (None, "dem") and config["dem"].get("from") == "hrdem":
+        sys.path.insert(0, str(HERE / "scripts"))
+        from treetops import HRDEM
+
+        zone, res, box = config["projection"]["utmZone"], config["dem"]["resolutionM"], config["dem"]["bbox"]
+        crs = f"EPSG:{26900 + zone}"
+        w, s, e, n = transform_bounds("EPSG:4326", crs, box["west"], box["south"], box["east"], box["north"])
+        w, n = math.floor(w / res) * res, math.ceil(n / res) * res
+        width, height = math.ceil((e - w) / res), math.ceil((n - s) / res)
+        transform = from_origin(w, n, res, res)
+        with rasterio.open(HRDEM.format("dtm")) as src, WarpedVRT(
+            src, crs=crs, transform=transform, width=width, height=height, resampling=Resampling.average
+        ) as vrt:
+            band = vrt.read(1, masked=True)
+        missing = np.ma.getmaskarray(band)
+        print(f"dem.tif: {width} x {height} at {res} m in {crs} from HRDEM, {1 - missing.mean():.1%} with ground")
+        profile = dict(driver="GTiff", width=width, height=height, count=1, dtype="float32",
+                       crs=crs, transform=transform, nodata=-9999, compress="deflate")
+        with rasterio.open(args.dir / "dem.tif", "w", **profile) as out:
+            out.write(band.filled(-9999).astype("float32"), 1)
+    elif args.only in (None, "dem"):
         tiles = [rasterio.open("/vsicurl/" + url) for url in config["dem"]["tiles"]]
         crs, res = tiles[0].crs, config["dem"]["resolutionM"]
         box = config["dem"]["bbox"]

@@ -42,7 +42,23 @@ TALLEST_M = 45
 BANDS = ((MIN_TREE_M, 8, 1), (8, 16, 2), (16, 99, 3))
 
 
-def find_tops(canopy, cell=1):
+# An overhead wire is a ridge in the canopy: from its "top" the canopy stays high along one line, both
+# ways, and falls to the ground either side. A crown falls away in every direction, or, in a wood, has
+# canopy all round. Looked at in a ring 2 to 6 m out: the cells still above WIRE_SHARE_OF_TOP of the
+# top's height lie along one axis (their doubled angles agree, |mean of e^2iθ| >= WIRE_ALIGNED), on
+# both sides of it (each side at least WIRE_EACH_SIDE of them), and fill at most WIRE_MOST_OF_RING of
+# the ring. Tuned on Hart against LiDARBC's 2024 surface (README, "Building a hill package", Wires).
+WIRE_RING_M = (2, 6)
+WIRE_SHARE_OF_TOP = 0.4
+WIRE_ALIGNED = 0.6
+WIRE_EACH_SIDE = 0.25
+WIRE_MOST_OF_RING = 0.4
+# The test is made in cells up to this size: measured at Hart in 1 m and 2 m cells (README, "Building a hill
+# package", Wires). Coarser, it is untried, and not made.
+WIRE_COARSEST_CELL = 2
+
+
+def find_tops(canopy, cell=1, wires=True):
     """The cells of a canopy height model (metres, `cell` metres square) that are tree tops."""
     smooth = ndimage.gaussian_filter(canopy, 0.8 / cell)
     tops = np.zeros(canopy.shape, bool)
@@ -54,7 +70,42 @@ def find_tops(canopy, cell=1):
     # A roof OpenStreetMap does not map is flat; a crown is not.
     mean = ndimage.uniform_filter(canopy, 5)
     rough = np.sqrt(np.maximum(0, ndimage.uniform_filter(canopy**2, 5) - mean**2))
-    return tops & ~((rough < 0.6) & (canopy < 12))
+    flat = (rough < 0.6) & (canopy < 12)
+    tops &= ~flat
+    if wires and cell <= WIRE_COARSEST_CELL:
+        rows, cols = np.nonzero(tops)
+        # Roofs beside a wire are not canopy round it.
+        wire = on_wire(np.where(flat, 0, canopy), rows, cols, cell)
+        tops[rows[wire], cols[wire]] = False
+    return tops
+
+
+def on_wire(canopy, rows, cols, cell=1):
+    """Which of these tops lie on a wire rather than a crown (see WIRE_RING_M)."""
+    inner, outer = WIRE_RING_M[0] / cell, WIRE_RING_M[1] / cell
+    reach = int(np.ceil(outer))
+    yy, xx = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+    ring = (np.hypot(yy, xx) >= inner) & (np.hypot(yy, xx) <= outer)
+    dy, dx = yy[ring], xx[ring]
+    angle = np.arctan2(dy, dx)
+    turn = np.exp(2j * angle)
+    padded = np.pad(canopy, reach)
+    found = np.zeros(len(rows), bool)
+    for start in range(0, len(rows), 100_000):
+        r, c = rows[start : start + 100_000], cols[start : start + 100_000]
+        top = canopy[r, c]
+        high = padded[r[:, None] + reach + dy[None], c[:, None] + reach + dx[None]] >= WIRE_SHARE_OF_TOP * top[:, None]
+        count = high.sum(1)
+        mean = (high * turn[None]).sum(1) / np.maximum(count, 1)
+        axis = np.angle(mean) / 2
+        one_side = ((np.cos(angle[None] - axis[:, None]) > 0) & high).sum(1) / np.maximum(count, 1)
+        found[start : start + 100_000] = (
+            (count >= 4)
+            & (np.abs(mean) >= WIRE_ALIGNED)
+            & (np.minimum(one_side, 1 - one_side) >= WIRE_EACH_SIDE)
+            & (high.mean(1) <= WIRE_MOST_OF_RING)
+        )
+    return found
 
 
 def crown_radius(heights):
@@ -120,8 +171,9 @@ def package_trees(folder):
     if len(rec) != trees["count"]:
         raise SystemExit(f"{folder}: trees.bin holds {len(rec)} trees, hill.json says {trees['count']}")
     crs = f"EPSG:{26900 + utm['zone']}"
-    east = utm["west"] + trees["x"] + rec["x"] / 20
-    north = utm["north"] - trees["z"] - rec["z"] / 20
+    steps = 1 / trees["unitM"] if "unitM" in trees else 20  # steps in a metre (README, "Hill package format")
+    east = utm["west"] + trees["x"] + rec["x"] / steps
+    north = utm["north"] - trees["z"] - rec["z"] / steps
     square = (utm["west"] + trees["x"], utm["north"] - trees["z"] - trees["spanM"],
               utm["west"] + trees["x"] + trees["spanM"], utm["north"] - trees["z"])
     return crs, square, east, north, rec["h"] / 5, rec["r"] / 10

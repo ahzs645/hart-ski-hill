@@ -1,16 +1,26 @@
 /**
  * Every tree the LiDAR found. All are drawn coarsely; those around the rider are
- * swapped for detailed ones, which also cast shadows.
+ * swapped for detailed ones, which also cast shadows. The trees are kept in cells of
+ * `CELL_M`, and only the cells in reach are looked at, nearest first. Where more than
+ * `FAR_MOST` could stand in reach at once (a large hill), those past `THIN_PAST_M` are
+ * drawn thinned, evenly, by one share worked out for the whole hill, and the kinds of
+ * tree are brought up to date one a frame.
  */
 
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
+import type { Vec2 } from '../../hill/types';
 import type { HillTree, Land } from '../../terrain/surroundings';
 import { ownTrees, type TreeModel } from './ownTrees';
 import { distanceToPath } from './village';
 
 const SNOW = 'vec3(0.9, 0.93, 1.0)';
 const REFRESH_M = 18;
+export const CELL_M = 128;
+/** Most trees drawn far, of all kinds together. */
+export const FAR_MOST = 80_000;
+/** Within this, every tree in reach is drawn. */
+export const THIN_PAST_M = 500;
 
 function createTreeMaterial(rider: { value: THREE.Vector3 }): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
@@ -53,9 +63,15 @@ interface Stand {
   far: THREE.InstancedMesh;
   x: Float32Array;
   z: Float32Array;
+  rolls: Float32Array;
   matrices: Float32Array;
   tints: Float32Array;
+  /** The trees of each cell, by `cellKey`, and those of them drawn when thinned. */
+  cells: Map<number, number[]>;
+  thinned: Map<number, number[]>;
 }
+
+const cellKey = (cx: number, cz: number) => (cx + 32768) * 65536 + (cz + 32768);
 
 export class Forest {
   readonly group = new THREE.Group();
@@ -66,6 +82,10 @@ export class Forest {
   private readonly rider = { value: new THREE.Vector3() };
   private lastX = Infinity;
   private lastZ = Infinity;
+  /** The share of trees past `THIN_PAST_M` drawn: 1 unless the hill has more in reach than `FAR_MOST`. */
+  readonly share: number;
+  /** Kinds still to bring up to date since the rider last moved far enough, one a frame. */
+  private pending: Stand[] = [];
 
   constructor(trees: HillTree[], land: Land, reach: { nearM: number; farM: number }) {
     this.group.name = 'forest';
@@ -79,6 +99,26 @@ export class Forest {
       list.push({ tree, roll });
       byKind.set(kind, list);
     });
+    // The most trees that can be in reach at once, from a count of each cell: thinning follows from it.
+    const counts = new Map<number, number>();
+    for (const tree of trees) {
+      const key = cellKey(Math.floor(tree.x / CELL_M), Math.floor(tree.z / CELL_M));
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let densest = 0;
+    if (trees.length > FAR_MOST) {
+      const cells = Math.ceil(this.farM / CELL_M);
+      for (const key of counts.keys()) {
+        const cx = Math.floor(key / 65536) - 32768;
+        const cz = (key % 65536) - 32768;
+        let sum = 0;
+        for (let i = -cells; i <= cells; i++) {
+          for (let j = -cells; j <= cells; j++) if ((i * i + j * j) * CELL_M * CELL_M <= this.farM * this.farM) sum += counts.get(cellKey(cx + i, cz + j)) ?? 0;
+        }
+        densest = Math.max(densest, sum);
+      }
+    }
+    this.share = densest > FAR_MOST ? FAR_MOST / densest : 1;
     const material = createTreeMaterial(this.rider);
     const at = new THREE.Object3D();
     const tint = new THREE.Color();
@@ -89,13 +129,18 @@ export class Forest {
       const box = model.geometry.boundingBox ?? (model.geometry.computeBoundingBox(), model.geometry.boundingBox!);
       const modelHeight = box.max.y;
       const modelWidth = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+      // Room for every tree of the kind, or, thinned, for its part of the far budget and its nearest.
+      const far = this.share < 1 ? Math.min(n, Math.ceil((FAR_MOST * 1.25 * n) / trees.length)) : n;
       const stand: Stand = {
-        near: new THREE.InstancedMesh(model.geometry, material, n),
-        far: new THREE.InstancedMesh(model.farGeometry, material, n),
+        near: new THREE.InstancedMesh(model.geometry, material, this.share < 1 ? Math.min(n, 12_000) : n),
+        far: new THREE.InstancedMesh(model.farGeometry, material, far),
         x: new Float32Array(n),
         z: new Float32Array(n),
+        rolls: new Float32Array(n),
         matrices: new Float32Array(n * 16),
         tints: new Float32Array(n * 3),
+        cells: new Map(),
+        thinned: new Map(),
       };
       list.forEach(({ tree, roll }, i) => {
         const tall = tree.heightM / modelHeight;
@@ -111,6 +156,16 @@ export class Forest {
         tint.toArray(stand.tints, i * 3);
         stand.x[i] = tree.x;
         stand.z[i] = tree.z;
+        stand.rolls[i] = (roll * 7919) % 1;
+        const key = cellKey(Math.floor(tree.x / CELL_M), Math.floor(tree.z / CELL_M));
+        const cell = stand.cells.get(key);
+        if (cell) cell.push(i);
+        else stand.cells.set(key, [i]);
+        if (stand.rolls[i] < this.share) {
+          const kept = stand.thinned.get(key);
+          if (kept) kept.push(i);
+          else stand.thinned.set(key, [i]);
+        }
       });
       for (const mesh of [stand.near, stand.far]) {
         mesh.setColorAt(0, tint);
@@ -133,22 +188,47 @@ export class Forest {
     else this.rider.value.set(0, 0, 0);
   }
 
+  /** The cells in reach of (x, z), nearest first, with their distance: past `THIN_PAST_M`, their thinned trees. */
+  private cellsInReach(s: Stand, x: number, z: number): { trees: number[]; distance: number }[] {
+    const reach = Math.ceil(this.farM / CELL_M);
+    const cx = Math.floor(x / CELL_M);
+    const cz = Math.floor(z / CELL_M);
+    const found: { trees: number[]; distance: number }[] = [];
+    for (let i = cx - reach; i <= cx + reach; i++) {
+      for (let j = cz - reach; j <= cz + reach; j++) {
+        const distance = Math.hypot(Math.max(i * CELL_M - x, 0, x - (i + 1) * CELL_M), Math.max(j * CELL_M - z, 0, z - (j + 1) * CELL_M));
+        if (distance > this.farM) continue;
+        const trees = (distance < THIN_PAST_M ? s.cells : s.thinned).get(cellKey(i, j));
+        if (trees) found.push({ trees, distance });
+      }
+    }
+    return found.sort((a, b) => a.distance - b.distance);
+  }
+
   /** Sorts trees into near and far again once the rider has moved far enough to matter. */
   update(x: number, z: number): void {
-    if (Math.hypot(x - this.lastX, z - this.lastZ) < REFRESH_M) return;
-    this.lastX = x;
-    this.lastZ = z;
-    for (const s of this.stands) {
+    if (Math.hypot(x - this.lastX, z - this.lastZ) >= REFRESH_M) {
+      this.lastX = x;
+      this.lastZ = z;
+      this.pending = [...this.stands];
+    }
+    // A thinned (large) hill does one kind a frame; a small one all of them at once, as it always has.
+    const now = this.share < 1 ? this.pending.splice(0, 1) : this.pending.splice(0);
+    for (const s of now) {
       let near = 0;
       let far = 0;
-      for (let i = 0; i < s.x.length; i++) {
-        const d = Math.hypot(s.x[i] - x, s.z[i] - z);
-        if (d > this.farM) continue;
-        const close = d < this.nearM;
-        const mesh = close ? s.near : s.far;
-        const slot = close ? near++ : far++;
-        (mesh.instanceMatrix.array as Float32Array).set(s.matrices.subarray(i * 16, i * 16 + 16), slot * 16);
-        (mesh.instanceColor!.array as Float32Array).set(s.tints.subarray(i * 3, i * 3 + 3), slot * 3);
+      for (const { trees } of this.cellsInReach(s, this.lastX, this.lastZ)) {
+        for (const i of trees) {
+          const d = Math.hypot(s.x[i] - this.lastX, s.z[i] - this.lastZ);
+          if (d > this.farM) continue;
+          const isNear = d < this.nearM;
+          if (!isNear && d >= THIN_PAST_M && s.rolls[i] >= this.share) continue;
+          const mesh = isNear ? s.near : s.far;
+          if ((isNear ? near : far) >= mesh.instanceMatrix.count) continue;
+          const slot = isNear ? near++ : far++;
+          (mesh.instanceMatrix.array as Float32Array).set(s.matrices.subarray(i * 16, i * 16 + 16), slot * 16);
+          (mesh.instanceColor!.array as Float32Array).set(s.tints.subarray(i * 3, i * 3 + 3), slot * 3);
+        }
       }
       for (const [mesh, count] of [[s.near, near], [s.far, far]] as const) {
         mesh.count = count;
@@ -163,17 +243,55 @@ export class Forest {
 const drawnHeight = (heightM: number) => Math.min(heightM, 8 + (heightM - 8) * 0.5);
 
 /**
+ * Whether a point lies within `reachM` of any of some lines, asking only the stretches near it: the
+ * same answer as measuring to every line (`distanceToPath`), in time that does not grow with the hill.
+ */
+export class LineReach {
+  private readonly cellM: number;
+  private readonly cells = new Map<number, [Vec2, Vec2][]>();
+
+  constructor(lines: readonly Vec2[][], private readonly reachM: number) {
+    this.cellM = Math.max(16, reachM * 2);
+    for (const line of lines) {
+      for (let i = 1; i < line.length; i++) {
+        const a = line[i - 1];
+        const b = line[i];
+        const c0 = Math.floor((Math.min(a.x, b.x) - reachM) / this.cellM);
+        const c1 = Math.floor((Math.max(a.x, b.x) + reachM) / this.cellM);
+        const r0 = Math.floor((Math.min(a.z, b.z) - reachM) / this.cellM);
+        const r1 = Math.floor((Math.max(a.z, b.z) + reachM) / this.cellM);
+        for (let c = c0; c <= c1; c++) {
+          for (let r = r0; r <= r1; r++) {
+            const key = cellKey(c, r);
+            const list = this.cells.get(key);
+            if (list) list.push([a, b]);
+            else this.cells.set(key, [[a, b]]);
+          }
+        }
+      }
+    }
+  }
+
+  /** True when (x, z) is no further than the reach from a line. */
+  near(x: number, z: number): boolean {
+    for (const [a, b] of this.cells.get(cellKey(Math.floor(x / this.cellM), Math.floor(z / this.cellM))) ?? []) {
+      if (distanceToPath(x, z, [a, b]) <= this.reachM) return true;
+    }
+    return false;
+  }
+}
+
+/**
  * Trees that stand clear of the runs and lifts, at the height the LiDAR found. Only those near the
- * hill need checking.
+ * hill need checking. A glade keeps its trees: it is skied among them.
  */
 export function clearTrees(hill: Hill): HillTree[] {
   const { terrain } = hill;
+  const runs = new LineReach(hill.runs.filter((run) => !run.gladed).map((run) => run.local), 5.5);
+  const lifts = new LineReach(hill.lifts.map((lift) => lift.local), 3.5);
   return hill.trees.filter((tree) => {
     if (!terrain.contains(tree.x, tree.z, 10)) return true;
-    return (
-      hill.runs.every((run) => distanceToPath(tree.x, tree.z, run.local) > 5.5) &&
-      hill.lifts.every((lift) => distanceToPath(tree.x, tree.z, lift.local) > 3.5)
-    );
+    return !runs.near(tree.x, tree.z) && !lifts.near(tree.x, tree.z);
   });
 }
 
