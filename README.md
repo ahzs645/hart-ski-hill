@@ -42,6 +42,7 @@ The site uses a relative base (`./`) and resolves every hill file from `import.m
 - **Real ground to the horizon**: the hill's 2 m terrain, joined without a step to a 16 m grid of the 5.7 km around it, with 24,023 trees, 675 houses and the roads in a 2.4 km square. Trees stand where the LiDAR surface found them; heights above 8 m are drawn at half, because the models look coarse when stretched.
 - **Snow**: grooves that follow each run, powder beside them, and the marks the rider leaves. Runs are marked by poles in their difficulty colour.
 - **Light**: one low sun with live shadows near the rider and baked ones beyond, haze that takes the colour of the sky behind it, sun rays, glow, contact shading and a light colour grade. The sun's bearing is chosen for the look and is further north than a real ski-season sun.
+- **Light and weather on demand** (`RideConditions`, `world/atmosphere.ts`): a host can put the sun anywhere, below the horizon included, give the colour of the sun's and the sky's light, and choose clear, overcast, rain or snow, the cloud and the visibility. The sky dome, the haze, the lights and the long baked shadows (baked again for each sun) all follow; dusk and night are dark; overcast is soft, without hard shadows; snow and rain fall round the eye. A change takes effect at the next picture without starting anything again. The ride's own conditions (`RIDE_CONDITIONS`) are the look above, unchanged.
 - **Rider**: a jointed figure on a snowboard, or on skis (`Z`, remembered between visits), that carves, slides, ploughs, pushes, spins, grabs, rides backwards and falls.
 - **Slower machines**: when frames take over 22 ms, the ride lowers its sharpness, then turns contact shading off. Touch devices start with smaller shadows and textures.
 - **Board and skis ride differently** (`riding.ts`). The gear points one way and the rider moves another, and the edges turn the second towards the first. A board slides sideways to a stop, on its heels or on its toes when steered right; it is slower from edge to edge, can catch an edge, and pushes along the flat with one foot. Skis snowplough, or stop sideways when steered at speed; they turn tighter and push harder, with both poles. `Shift` on the snow turns either one backwards (switch).
@@ -100,13 +101,19 @@ src/
     mapView.ts             interactive pan/zoom/click/hover canvas controller
   game/
     rideView.ts            the ride: abilities, scoring, lift rides, replay, clip, tuner,
-                           Ride School, cameras, HUD, minimap
+                           Ride School, cameras, HUD, minimap (no three.js of its own)
+    rideRenderer.ts        what the ride asks of whatever draws it, in plain numbers, and its light and
+                           weather (`RideConditions`, `RIDE_CONDITIONS`)
+    rideParts.ts           the ride's own things as numbers, for an engine with no WebGL context:
+                           scenery meshes, the rider posed headless, the spray (no drawing)
     riding.ts              how a board and skis move: edges, slides, air, rails, falls (no drawing)
     controls.ts            keys and thumbs, as one set of inputs
     rider.ts               the jointed rider, snowboard, skis, Wing and Suit
-    world/                 ground, jumps and moguls, snow shader, run field, what the rider feels
-                           of it all (rideGround.ts), tracks, spray, forest, village and
-                           lifts, light, sky, baked shadows, the trees (ownTrees.ts), and the image finishing (post.ts)
+    world/                 the ride's own picture (rideStage.ts) and its parts: ground, jumps and
+                           moguls, snow shader, run field, what the rider feels of it all
+                           (rideGround.ts), tracks, spray (sprayPuffs.ts moves it), forest, village and lifts, light and its
+                           conditions (atmosphere.ts), falling snow and rain (precipitation.ts), sky,
+                           baked shadows, the trees (ownTrees.ts), and the image finishing (post.ts)
     audio.ts               wind, snow and cues made with Web Audio; music if there is any
 scripts/
   build-hart-data.mjs      rebuilds public/hills/hart-highlands from OSM + LiDARBC DEM extracts
@@ -132,6 +139,9 @@ public/hills/hart-highlands/
 
 - `src/index.ts`: `loadHill(url)`, `SkiRouter`, `SkiMapView`, `hillPlaces`, `standingTrees` and the colours the map is drawn in. Import `src/map.css` with it.
 - `src/game/rideView.ts` and `src/ride.css`: the ride. Apart, because it brings three.js.
+- The ride is drawn through `RideRenderer` (`src/game/rideRenderer.ts`): the rider's pose, the camera, the marks in the snow and the spray, as numbers. `world/rideStage.ts` is the three.js one and the default (`createRideStage`, also exported, so a renderer of its own can fall back to it in place). Another app can pass its own as `new RideView(mount, hill, callbacks, { renderer })`, to draw the ride with an engine it already has; physics, controls, scoring, the minimap and the buttons stay the ride's. `RIDE_SUN` and `RIDE_LENS` are the ride's light and lens, so another picture can match them.
+- The light and weather: `new RideView(…, { conditions })` to start under, `ride.setConditions(conditions)` to change them as it runs; each renderer has `setConditions`. Sun bearing (from the hill grid's north) and height, the sun's and sky's colours (linear), weather, cloud and visibility (`RideConditions`).
+- What such an engine needs of the ride's own things comes from `src/game/rideParts.ts` (exported from `rideView.ts`), read out of the same builders the three.js picture uses, with no WebGL context: `rideScenery(hill, world)` (houses, lifts and their cables, marker poles, bunting, park rails and the shaped snow of jumps and moguls, as `PlainMesh`es in the hill's frame: world matrices applied, instanced meshes kept as one mesh and their matrices, one mesh for each instance colour, material colours baked into linear vertex colours, two-sided materials as both sides, lines as thin solids), `routeMesh(line)`, `RiderFigure` (the rider's parts once, then one matrix for each part for each pose, all zeros for a part not shown or a hidden rider; the wingsuit's cloth last, declared `reshaped`, with its vertices for each pose from `shapes()`), `SprayPuffs` (the spray's movement, which the three.js spray also uses; `live()` gives x, y, z, size and opacity for each puff in the air) and `clearTrees(hill)` (the trees clear of the runs and lifts at the height they were found; the ride draws them at `standingTrees`' height). PGMaps draws the ride with SmartImposter this way (its `docs/engine-live-scenes.md`).
 - The ride's buttons and panels take their look from `--ride-*` names set on any element around it: `--ride-surface`, `-text`, `-soft`, `-edge`, `-well`, `-accent`, `-shadow`, `-round`, `-corner`, `-font`, and `--ride-panel-*` for the pause panel. `src/ride.css` lists them with this app's own values.
 
 ### Music and ski map images
@@ -202,7 +212,7 @@ Attribution for every source is embedded in `hill.json` and rendered in the app'
 
 ## Testing
 
-- `npm test` runs the Vitest unit suite: coordinate projection, terrain heightfield sampling/slope, hill package loading, router routing (summit → base descent, base → summit lift, cross-trail traverse), the trees, the land around the hill, the run field, baked shadows, snow tracks, the rider's joints, the handling of board and skis, and a ride down every Hart run on both.
+- `npm test` runs the Vitest unit suite: coordinate projection, terrain heightfield sampling/slope, hill package loading, router routing (summit → base descent, base → summit lift, cross-trail traverse), the trees, the land around the hill, the run field, baked shadows, snow tracks, the rider's joints, the handling of board and skis, a ride down every Hart run on both, and the ride's things as numbers (`rideParts.test.ts`: scenery bounds and counts, the rider's parts numbered alike in every pose, zero matrices for what is not shown, the spray).
 - `npm run smoke` serves `dist/` on an ephemeral port, opens it in headless Chromium via `playwright-core`, and checks:
   - trail map canvas, hill stats, terrain metadata, run/lift lists and default planned route with elevation profile;
   - feature selection, base → summit lift routing, map point picking, swap/clear/find route, layer toggles (including buildings & roads), the trees on the winter map;

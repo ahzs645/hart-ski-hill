@@ -1,0 +1,160 @@
+/**
+ * What draws a ride, apart from the ride itself. `rideView.ts` works out where the rider, the
+ * camera, the marks in the snow and the snow thrown up are, in plain numbers; a renderer makes
+ * the picture. `world/rideStage.ts` is the one built in, on three.js. A host can give another
+ * (`RideViewOptions.renderer`): every call takes numbers only, so one can sit on the far side
+ * of a worker's messages. No three.js and no browser here.
+ */
+
+import type { Hill } from '../hill/loadHill';
+import type { HillTree } from '../terrain/surroundings';
+import type { Gear } from './rider';
+import type { Rail } from './riding';
+import type { RunField } from './world/runField';
+import type { SnowShape } from './world/snowShapes';
+
+/**
+ * Where the ride's light comes from: a low morning sun (`world/light.ts` says why), degrees. The
+ * azimuth is clockwise from the hill grid's north. Another renderer lights the ride from here too,
+ * so both pictures are lit from the same side.
+ */
+export const RIDE_SUN = { azimuthDegrees: 50, elevationDegrees: 8 } as const;
+
+/** The camera's vertical field of view, degrees, and its near plane, metres. */
+export const RIDE_LENS = { verticalFovDegrees: 58, nearM: 0.3 } as const;
+
+/** Linear red, green, blue, each 0 to 1. */
+export type LinearRgb = [number, number, number];
+
+/** The light and weather the ride is drawn under, in plain numbers. */
+export interface RideConditions {
+  /** Where the sun is: degrees clockwise from the hill grid's north, and up from the horizon (below it at dusk and night). */
+  sun: { azimuthDegrees: number; elevationDegrees: number };
+  /** The colour of the sun's light and of the sky's, linear. */
+  sunColour: LinearRgb;
+  skyColour: LinearRgb;
+  weather: 'clear' | 'overcast' | 'rain' | 'snow';
+  /** Share of the sky under cloud, 0 to 1: 1 in overcast, rain and snow. */
+  cloudCover: number;
+  /** How far one can see, km. The ride's haze reaches about two thirds of the way to the sky's colour at a quarter of it. */
+  visibilityKm: number;
+}
+
+/** An sRGB colour (`#rrggbb`) as linear numbers, as three.js reads one. */
+export function linearRgb(hex: string): LinearRgb {
+  const channel = (i: number) => {
+    const c = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+    return c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4);
+  };
+  return [channel(0), channel(1), channel(2)];
+}
+
+/**
+ * The ride's own light: the low warm morning sun (`RIDE_SUN`), its sun and sky colours (`world/light.ts`), a clear sky,
+ * and the haze it has always had (12 km).
+ */
+export const RIDE_CONDITIONS: RideConditions = {
+  sun: { ...RIDE_SUN },
+  sunColour: linearRgb('#ffc393'),
+  skyColour: linearRgb('#c3b4ea'),
+  weather: 'clear',
+  cloudCover: 0,
+  visibilityKm: 12,
+};
+
+/** Metres on the hill's own plane: `x` east, `y` up, `z` south. */
+export interface Point3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** The hill as the ride and its picture both need it, worked out once so the two cannot differ. */
+export interface RideWorld {
+  /** Where the groomed snow is, and how firm. */
+  field: RunField;
+  /** Jumps and moguls: snow shaped on top of the ground. */
+  shapes: SnowShape[];
+  /** The trees clear of the runs and lifts, at the height they are drawn and hit. */
+  trees: HillTree[];
+  rails: Rail[];
+}
+
+/** The rider at one moment, as the figure is posed from it. */
+export interface RiderPose {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  /** Unit normal of the snow under the rider. */
+  normal: Point3;
+  speed: number;
+  climb: number;
+  /** -1 left to 1 right. */
+  lean: number;
+  tuck: number;
+  windup: number;
+  slide: number;
+  plough: number;
+  backwards: boolean;
+  spin: number;
+  push: number;
+  fallen: boolean;
+  grounded: boolean;
+  grabbing: boolean;
+  wing: boolean;
+  suit: boolean;
+  lying: boolean;
+  onLift: boolean;
+}
+
+/** One frame's view. The camera looks from `eye` at `target` and is never rolled. */
+export interface RideViewpoint {
+  eye: Point3;
+  target: Point3;
+  /** The rider's feet: the light, the near trees and the marks in the snow keep to them. */
+  rider: Point3;
+  /** False in first person, when nothing can stand between the camera and the rider. */
+  riderInView: boolean;
+}
+
+export interface RideRendererSetup {
+  /** The ride's own canvas, already in the page under its buttons and panels. */
+  canvas: HTMLCanvasElement;
+  hill: Hill;
+  world: RideWorld;
+  /** A phone or tablet: smaller shadows and textures, and a shorter reach. */
+  lowPower: boolean;
+  /** The light and weather to start under (`RIDE_CONDITIONS` when the host gives none). */
+  conditions: RideConditions;
+}
+
+export interface RideRenderer {
+  /** The canvas a clip is recorded from, or null when the picture is not on one in this page. */
+  readonly canvas: HTMLCanvasElement | null;
+  setGear(gear: Gear): void;
+  showRider(shown: boolean): void;
+  /** A line to follow, already lifted clear of the snow, or none. */
+  setRoute(line: readonly Point3[] | null): void;
+  /** Puts the rider in a pose: at once when `dt` is 0, eased towards it otherwise. */
+  poseRider(pose: RiderPose, dt: number): void;
+  /** The marks in the snow are kept around the rider: centre them here before pressing. */
+  moveTracks(x: number, z: number): void;
+  /** Presses a mark from `a` to `b`, `halfWidthM` to each side. */
+  pressTrack(ax: number, az: number, bx: number, bz: number, halfWidthM: number, depth: number): void;
+  clearTracks(): void;
+  /** Throws one puff of snow from a place at a speed, metres a second. */
+  throwSnow(x: number, y: number, z: number, vx: number, vy: number, vz: number, sizeM: number): void;
+  /** Moves the snow in the air on by `dt` seconds. */
+  stepSnow(dt: number): void;
+  clearSnow(): void;
+  draw(view: RideViewpoint): void;
+  resize(width: number, height: number, pixelRatio: number): void;
+  /** Gives up some finish for speed when frames run slow. False when there is no more to give. */
+  lighten(): boolean;
+  /** Draws under other light and weather from the next picture, without starting anything again. */
+  setConditions(conditions: RideConditions): void;
+  dispose(): void;
+}
+
+export type RideRendererFactory = (setup: RideRendererSetup) => RideRenderer;

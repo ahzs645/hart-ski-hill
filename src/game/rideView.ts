@@ -4,28 +4,47 @@
  * `world/`, the figure in `rider.ts`.
  */
 
-import * as THREE from 'three';
 import type { Hill } from '../hill/loadHill';
 import { difficultyStyle } from '../hill/format';
 import type { SkiRoute } from '../hill/router';
 import type { Vec2 } from '../hill/types';
-import { DEFAULT_LAYER_STATE, LIFT_COLOR, MapRenderer, ROUTE_COLOR } from '../map/mapRenderer';
+import { DEFAULT_LAYER_STATE, LIFT_COLOR, MapRenderer } from '../map/mapRenderer';
 import { groomingOf } from '../hill/grooming';
 import { RideAudio } from './audio';
 import { RideControls } from './controls';
-import { Rider, type Gear } from './rider';
+import type { Gear } from './rider';
+import {
+  RIDE_CONDITIONS,
+  type Point3,
+  type RideConditions,
+  type RideRenderer,
+  type RideRendererFactory,
+  type RideWorld,
+} from './rideRenderer';
 import { MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning } from './riding';
-import { Forest, standingTrees } from './world/forest';
-import { createGround } from './world/ground';
-import { RideLight } from './world/light';
-import { PostPipeline } from './world/post';
+import { standingTrees } from './world/forest';
 import { createRideGround } from './world/rideGround';
+import { createRideStage } from './world/rideStage';
 import { buildRunField } from './world/runField';
-import { createSky } from './world/sky';
 import { shapedHeight, snowShapes, type SnowShape } from './world/snowShapes';
-import { SnowSpray } from './world/spray';
-import { SnowTracks } from './world/tracks';
-import { createHouses, createLifts, createRunFurniture, parkRails } from './world/village';
+import { parkRails } from './world/village';
+
+export { linearRgb, RIDE_CONDITIONS, RIDE_LENS, RIDE_SUN } from './rideRenderer';
+export { createRideStage } from './world/rideStage';
+export { clearTrees, rideScenery, RiderFigure, routeMesh, SprayPuffs, SPRAY_PUFFS, type PlainMesh } from './rideParts';
+export type { Gear } from './rider';
+export type { RunField } from './world/runField';
+export type {
+  LinearRgb,
+  RideConditions,
+  Point3,
+  RideRenderer,
+  RideRendererFactory,
+  RideRendererSetup,
+  RiderPose,
+  RideViewpoint,
+  RideWorld,
+} from './rideRenderer';
 
 export interface RideStartOptions {
   /** Spawn point in local metres. Defaults to the top of the longest easy run. */
@@ -43,6 +62,10 @@ export interface RideCallbacks {
 export interface RideViewOptions {
   /** Addresses of music tracks. Without any there is only the sound of the snow. */
   music?: readonly string[];
+  /** What draws the ride. Without one it is the ride's own picture, in three.js (`world/rideStage.ts`). */
+  renderer?: RideRendererFactory;
+  /** The light and weather to start under; the ride's own (`RIDE_CONDITIONS`) when absent. `setConditions` changes it. */
+  conditions?: RideConditions;
 }
 
 type CameraMode = 'chase' | 'first-person' | 'wide';
@@ -137,6 +160,12 @@ const SCHOOL_CONTENT: Record<SchoolStep, { title: string; keys: string; touch: s
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+/** Moves a point a share `t` of the way to another: all the way at 1. */
+function moveTowards(p: Point3, to: Point3, t: number): void {
+  p.x += (to.x - p.x) * t;
+  p.y += (to.y - p.y) * t;
+  p.z += (to.z - p.z) * t;
+}
 
 function distancePointToSegment(
   px: number,
@@ -213,18 +242,10 @@ export class RideView {
   private readonly callbacks: RideCallbacks;
   private readonly root: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
-  private readonly renderer: THREE.WebGLRenderer;
-  private readonly scene: THREE.Scene;
-  private readonly camera: THREE.PerspectiveCamera;
-  private readonly rider = new Rider();
-  private readonly light: RideLight;
-  private readonly sky: THREE.Mesh;
-  private readonly post: PostPipeline;
-  private readonly spray = new SnowSpray();
-  private readonly tracks: SnowTracks;
-  private forest: Forest | null = null;
-  private readonly snowNormal = new THREE.Vector3(0, 1, 0);
-  private readonly chest = new THREE.Vector3();
+  /** What draws the ride. Everything it is told is plain numbers. */
+  private readonly stage: RideRenderer;
+  /** Width over height of the picture. */
+  private aspect = 1;
   private lastTrack: { x: number; z: number; heading: number } | null = null;
   private readonly lowPower = window.matchMedia('(pointer: coarse)').matches;
   private pixelRatio = 1;
@@ -270,7 +291,6 @@ export class RideView {
   private readonly boostButton: HTMLElement;
   private readonly abilityEls: Record<AbilityKey, { button: HTMLButtonElement; state: HTMLElement; fill: HTMLElement }>;
   private readonly audio: RideAudio;
-  private routeLine: THREE.Line | null = null;
   private active = false;
   private running = false;
   private rafId = 0;
@@ -296,7 +316,8 @@ export class RideView {
   private groomed = 1;
   private runCheckTimer = 0;
   private cameraMode: CameraMode = 'chase';
-  private cameraTarget = new THREE.Vector3();
+  private readonly eye: Point3 = { x: 0, y: 0, z: 0 };
+  private readonly cameraTarget: Point3 = { x: 0, y: 0, z: 0 };
   private sprayTimer = 0;
   private hudTimerAccum = 0;
   private minimapTimer = 0;
@@ -532,40 +553,27 @@ export class RideView {
       this.minimapStill = null;
     });
 
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
-
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(58, 1, 0.3, 16000);
-    this.post = new PostPipeline(this.renderer, { contactShading: !this.lowPower, samples: this.lowPower ? 2 : 4 });
-    this.light = new RideLight(this.scene, this.lowPower ? 2048 : 4096);
-    this.sky = createSky(14000);
-    this.tracks = this.lowPower ? new SnowTracks(512, 0.08) : new SnowTracks(1024, 0.045);
-
-    const trees = standingTrees(hill);
-    const field = buildRunField(
-      hill.runs.map((run) => ({ line: run.local, ...groomingOf(run) })),
-      hill.terrain.localWidth,
-      hill.terrain.localHeight,
-    );
-    this.shapes = snowShapes(hill.runs);
-    this.ground = createRideGround(hill, { field, shapes: this.shapes, trees, rails: parkRails(hill) });
+    // The ride and its picture are made from one reading of the hill.
+    const world: RideWorld = {
+      field: buildRunField(
+        hill.runs.map((run) => ({ line: run.local, ...groomingOf(run) })),
+        hill.terrain.localWidth,
+        hill.terrain.localHeight,
+      ),
+      shapes: snowShapes(hill.runs),
+      trees: standingTrees(hill),
+      rails: parkRails(hill),
+    };
+    this.shapes = world.shapes;
+    this.ground = createRideGround(hill, world);
     this.ride = new Riding(this.ground, this.tuning);
-    const footprints =
-      hill.neighbourhood?.buildings ?? hill.buildings.map((b) => b.local.map((p): [number, number] => [p.x, p.z]));
-    this.scene.add(
-      this.sky,
-      createGround(hill, { field, shapes: this.shapes, trees, tracks: this.tracks, paintSize: this.lowPower ? 1024 : 2048 }),
-      createHouses(footprints, hill.land),
-      createLifts(hill),
-      createRunFurniture(hill),
-      this.rider.group,
-      this.spray.points,
-    );
-    this.plantForest(trees);
+    this.stage = (options.renderer ?? createRideStage)({
+      canvas: this.canvas,
+      hill,
+      world,
+      lowPower: this.lowPower,
+      conditions: options.conditions ?? RIDE_CONDITIONS,
+    });
 
     let gear: Gear = 'board';
     try {
@@ -609,16 +617,8 @@ export class RideView {
     window.addEventListener('blur', this.onWindowBlur);
   }
 
-  private plantForest(trees: ReturnType<typeof standingTrees>): void {
-    this.forest = new Forest(trees, this.hill.land, {
-      nearM: this.lowPower ? 70 : 130,
-      farM: this.lowPower ? 900 : 2600,
-    });
-    this.scene.add(this.forest.group);
-  }
-
   private setGear(gear: Gear): void {
-    this.rider.setGear(gear);
+    this.stage.setGear(gear);
     this.ride.gear = gear;
     this.hudGear.textContent = gear === 'board' ? 'Snowboard' : 'Skis';
     this.brakeHelp.forEach((el) => {
@@ -632,7 +632,7 @@ export class RideView {
   }
 
   private toggleGear(): void {
-    const gear: Gear = this.rider.currentGear === 'board' ? 'skis' : 'board';
+    const gear: Gear = this.ride.gear === 'board' ? 'skis' : 'board';
     this.setGear(gear);
     this.updateSkierTransform(0);
     this.showToast(gear === 'board' ? 'Snowboard' : 'Skis');
@@ -644,15 +644,13 @@ export class RideView {
   }
 
   private updateRouteLine(): void {
-    if (this.routeLine) {
-      this.scene.remove(this.routeLine);
-      this.routeLine.geometry.dispose();
-      this.routeLine = null;
-    }
     const route = this.route;
-    if (!route || route.geometry.length < 2) return;
+    if (!route || route.geometry.length < 2) {
+      this.stage.setRoute(null);
+      return;
+    }
     const { terrain } = this.hill;
-    const points: THREE.Vector3[] = [];
+    const points: Point3[] = [];
     for (let i = 1; i < route.geometry.length; i++) {
       const a = route.geometry[i - 1];
       const b = route.geometry[i];
@@ -662,16 +660,19 @@ export class RideView {
         const t = k / parts;
         const x = a.x + (b.x - a.x) * t;
         const z = a.z + (b.z - a.z) * t;
-        points.push(new THREE.Vector3(x, terrain.elevationAt(x, z) + 0.55, z));
+        points.push({ x, y: terrain.elevationAt(x, z) + 0.55, z });
       }
     }
-    const geo = new THREE.BufferGeometry().setFromPoints(points);
-    this.routeLine = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: ROUTE_COLOR }));
-    this.routeLine.name = 'route';
-    this.scene.add(this.routeLine);
+    this.stage.setRoute(points);
   }
 
   // ---- public API ----
+
+  /** Draws under other light and weather from the next picture; the ride and the rider carry on as they are. */
+  setConditions(conditions: RideConditions): void {
+    this.stage.setConditions(conditions);
+    if (!this.running && this.active) this.draw();
+  }
 
   setRoute(route: SkiRoute | null): void {
     this.route = route;
@@ -771,8 +772,8 @@ export class RideView {
       this.abilities[key].cooldown = 0;
     }
     this.lastTrack = null;
-    this.spray.clear();
-    if (resetTimer) this.tracks.clear();
+    this.stage.clearSnow();
+    if (resetTimer) this.stage.clearTracks();
     if (resetTimer) {
       this.elapsed = 0;
       this.started = false;
@@ -813,16 +814,7 @@ export class RideView {
     window.clearTimeout(this.schoolHideTimer);
     this.audio.dispose();
     this.root.remove();
-    this.scene.traverse((part) => {
-      if (!(part instanceof THREE.Mesh || part instanceof THREE.Line || part instanceof THREE.Points)) return;
-      part.geometry.dispose();
-      for (const material of [part.material].flat()) material.dispose();
-    });
-    this.tracks.texture.dispose();
-    this.post.dispose();
-    this.renderer.dispose();
-    // A page that opens and closes the ride would run out of contexts waiting for the browser to free this one.
-    this.renderer.forceContextLoss();
+    this.stage.dispose();
   }
 
   // ---- UI/input ----
@@ -1033,7 +1025,7 @@ export class RideView {
     this.hudCamera.textContent =
       next === 'chase' ? 'Chase camera' : next === 'wide' ? 'Wide camera' : 'First person';
     this.showToast(this.hudCamera.textContent);
-    this.rider.group.visible = next !== 'first-person';
+    this.stage.showRider(next !== 'first-person');
   }
 
   private toggleHud(): void {
@@ -1503,8 +1495,8 @@ export class RideView {
       this.stopClip();
       return;
     }
-    const canvas = this.canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream };
-    if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+    const canvas = this.stage.canvas as (HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }) | null;
+    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
       this.showToast('Clip recording is not supported in this browser');
       return;
     }
@@ -1581,12 +1573,12 @@ export class RideView {
   };
 
   private draw(): void {
-    this.sky.position.copy(this.camera.position);
-    this.light.follow(this.ride.pos.x, this.ride.y, this.ride.pos.z);
-    const { x, z } = this.ride.pos;
-    this.forest?.update(x, z);
-    this.forest?.keepInSight(this.camera, this.cameraMode === 'first-person' ? null : this.chest.set(x, this.ride.y + 0.9, z));
-    this.post.render(this.scene, this.camera);
+    this.stage.draw({
+      eye: this.eye,
+      target: this.cameraTarget,
+      rider: { x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z },
+      riderInView: this.cameraMode !== 'first-person',
+    });
   }
 
   private frameStart = 0;
@@ -1605,8 +1597,8 @@ export class RideView {
     if (this.pixelRatio > 1) {
       this.pixelRatio = Math.max(1, this.pixelRatio - 0.35);
       this.resize();
-    } else if (this.post.contactShading) {
-      this.post.contactShading = false;
+    } else {
+      this.stage.lighten();
     }
   }
 
@@ -1737,10 +1729,11 @@ export class RideView {
       slopeX = Math.sin(m.heading) * tilt;
       slopeZ = Math.cos(m.heading) * tilt;
     }
-    this.rider.update(
+    const steep = Math.hypot(slopeX, 1, slopeZ);
+    this.stage.poseRider(
       {
         ...m,
-        normal: this.snowNormal.set(-slopeX, 1, -slopeZ).normalize(),
+        normal: { x: -slopeX / steep, y: 1 / steep, z: -slopeZ / steep },
         speed: ride.speed,
         climb: m.vy,
         spin: m.turned,
@@ -1756,7 +1749,7 @@ export class RideView {
 
   /** Marks the snow under the board or skis: a thin deep line on edge, a wide scrape when sideways. */
   private pressTracks(): void {
-    this.tracks.moveTo(this.ride.pos.x, this.ride.pos.z);
+    this.stage.moveTracks(this.ride.pos.x, this.ride.pos.z);
     const here = { x: this.ride.pos.x, z: this.ride.pos.z, heading: this.ride.heading };
     const from = this.lastTrack;
     this.lastTrack = this.ride.grounded || this.onLift ? here : null;
@@ -1769,7 +1762,7 @@ export class RideView {
     const across = down > 0 ? 0.8 : Math.abs(this.ride.slide);
     const powder = this.groomed < 0.5;
     const depth = (powder ? 78 : 34) + Math.abs(lean) * 46;
-    const onBoard = this.rider.currentGear === 'board';
+    const onBoard = this.ride.gear === 'board';
     const lines: [number, number][] =
       across > 0.12
         ? [[0, 0.14 + across * (onBoard ? 0.5 : 0.4)]]
@@ -1780,12 +1773,12 @@ export class RideView {
       const at = (p: typeof here) => [p.x - Math.cos(p.heading) * side, p.z + Math.sin(p.heading) * side] as const;
       const [ax, az] = at(from);
       const [bx, bz] = at(here);
-      this.tracks.press(ax, az, bx, bz, halfWidth, depth * (1 - Math.min(0.45, Math.max(0, halfWidth - 0.15))));
+      this.stage.pressTrack(ax, az, bx, bz, halfWidth, depth * (1 - Math.min(0.45, Math.max(0, halfWidth - 0.15))));
     }
   }
 
   private updateSpray(dt: number): void {
-    this.spray.update(dt);
+    this.stage.stepSnow(dt);
     if (!this.ride.grounded || this.ride.speed < 2.5) return;
     const powder = this.groomed < 0.5;
     const carve = Math.abs(this.lean);
@@ -1802,7 +1795,7 @@ export class RideView {
       const side = out || (Math.random() < 0.5 ? -1 : 1);
       const along = (Math.random() - 0.7) * 1.1;
       const kick = (0.6 + Math.random()) * (scrape ? 3.2 : 1.1 + carve * 2.4);
-      this.spray.emit(
+      this.stage.throwSnow(
         this.ride.pos.x + fx * along - fz * side * 0.14,
         this.ride.y + 0.05,
         this.ride.pos.z + fz * along + fx * side * 0.14,
@@ -1816,68 +1809,61 @@ export class RideView {
 
   /** On an upright phone the rider would fill the screen, so the camera stands further back. */
   private get standBack(): number {
-    return 1 + Math.max(0, 1 - this.camera.aspect) * 0.9;
+    return 1 + Math.max(0, 1 - this.aspect) * 0.9;
   }
 
   private updateCamera(dt: number): void {
     const fx = Math.sin(this.ride.heading);
     const fz = Math.cos(this.ride.heading);
-    const eye = new THREE.Vector3(this.ride.pos.x, this.ride.y, this.ride.pos.z);
+    const at: Point3 = { x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z };
     const tool = this.cameraMode;
-    let desiredPos: THREE.Vector3;
-    let desiredTarget: THREE.Vector3;
+    /** A place `along` the way the rider faces and `up` from their feet. */
+    const place = (along: number, up: number): Point3 => ({ x: at.x + fx * along, y: at.y + up, z: at.z + fz * along });
 
     if (tool === 'first-person') {
-      desiredPos = new THREE.Vector3(eye.x + fx * 0.45, eye.y + 1.62, eye.z + fz * 0.45);
-      desiredTarget = new THREE.Vector3(eye.x + fx * 14, eye.y + 1.25, eye.z + fz * 14);
-      this.camera.position.copy(desiredPos);
-      this.cameraTarget.copy(desiredTarget);
+      moveTowards(this.eye, place(0.45, 1.62), 1);
+      moveTowards(this.cameraTarget, place(14, 1.25), 1);
     } else if (this.controls.has('KeyV') && !this.lying) {
       const back = tool === 'wide' ? 16 : 8;
       const height = tool === 'wide' ? 5.5 : 3.4;
-      desiredPos = new THREE.Vector3(eye.x + fx * back, eye.y + height, eye.z + fz * back);
-      desiredTarget = new THREE.Vector3(eye.x - fx * 6, eye.y + 1.4, eye.z - fz * 6);
-      this.camera.position.lerp(desiredPos, ease(6, dt));
-      this.cameraTarget.lerp(desiredTarget, ease(8, dt));
+      moveTowards(this.eye, place(back, height), ease(6, dt));
+      moveTowards(this.cameraTarget, place(-6, 1.4), ease(8, dt));
     } else if (tool === 'wide') {
       const back = 10.5 + this.ride.speed * 0.1;
       const height = 5.6 + this.ride.speed * 0.04;
-      desiredPos = new THREE.Vector3(eye.x - fx * back, eye.y + height, eye.z - fz * back);
-      desiredTarget = new THREE.Vector3(eye.x + fx * 4.5, eye.y + 1.2, eye.z + fz * 4.5);
-      this.camera.position.lerp(desiredPos, ease(3.4, dt));
-      this.cameraTarget.lerp(desiredTarget, ease(5, dt));
+      moveTowards(this.eye, place(-back, height), ease(3.4, dt));
+      moveTowards(this.cameraTarget, place(4.5, 1.2), ease(5, dt));
     } else {
       const back = (3.35 + this.ride.speed * 0.045) * this.standBack;
       const height = (1.58 + this.ride.speed * 0.02) * this.standBack;
-      desiredPos = new THREE.Vector3(eye.x - fx * back, eye.y + height, eye.z - fz * back);
-      desiredTarget = new THREE.Vector3(eye.x + fx * 4.5, eye.y + 1.05, eye.z + fz * 4.5);
-      this.camera.position.lerp(desiredPos, ease(4.6, dt));
-      this.cameraTarget.lerp(desiredTarget, ease(6, dt));
+      moveTowards(this.eye, place(-back, height), ease(4.6, dt));
+      moveTowards(this.cameraTarget, place(4.5, 1.05), ease(6, dt));
     }
     this.keepCameraAboveSnow();
-    this.camera.lookAt(this.cameraTarget);
   }
 
   private keepCameraAboveSnow(): void {
-    const { position } = this.camera;
-    const snow = this.hill.land.elevationAt(position.x, position.z) + shapedHeight(this.shapes, position.x, position.z);
-    position.y = Math.max(position.y, snow + 0.7);
+    const { eye } = this;
+    const snow = this.hill.land.elevationAt(eye.x, eye.z) + shapedHeight(this.shapes, eye.x, eye.z);
+    eye.y = Math.max(eye.y, snow + 0.7);
   }
 
   private snapCamera(): void {
     const fx = Math.sin(this.ride.heading);
     const fz = Math.cos(this.ride.heading);
+    const { x, z } = this.ride.pos;
+    const { y } = this.ride;
+    const set = (p: Point3, along: number, up: number) => moveTowards(p, { x: x + fx * along, y: y + up, z: z + fz * along }, 1);
     if (this.cameraMode === 'first-person') {
-      this.camera.position.set(this.ride.pos.x + fx * 0.45, this.ride.y + 1.62, this.ride.pos.z + fz * 0.45);
-      this.cameraTarget.set(this.ride.pos.x + fx * 14, this.ride.y + 1.25, this.ride.pos.z + fz * 14);
+      set(this.eye, 0.45, 1.62);
+      set(this.cameraTarget, 14, 1.25);
     } else {
       const back = this.cameraMode === 'wide' ? 10.5 : 3.6 * this.standBack;
       const height = this.cameraMode === 'wide' ? 5.6 : 1.75 * this.standBack;
-      this.camera.position.set(this.ride.pos.x - fx * back, this.ride.y + height, this.ride.pos.z - fz * back);
-      this.cameraTarget.set(this.ride.pos.x + fx * 4.5, this.ride.y + 1.05, this.ride.pos.z + fz * 4.5);
+      set(this.eye, -back, height);
+      set(this.cameraTarget, 4.5, 1.05);
     }
     this.keepCameraAboveSnow();
-    this.camera.lookAt(this.cameraTarget);
   }
 
   private updateHud(dt: number): void {
@@ -2063,12 +2049,8 @@ export class RideView {
     const width = Math.max(1, Math.round(rect.width));
     const height = Math.max(1, Math.round(rect.height));
     if (width <= 1 || height <= 1) return;
-    this.renderer.setPixelRatio(this.pixelRatio);
-    this.renderer.setSize(width, height, false);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-    this.post.setSize(width, height, this.pixelRatio);
-    this.spray.setViewport(height * this.pixelRatio, this.camera.fov);
+    this.aspect = width / height;
+    this.stage.resize(width, height, this.pixelRatio);
     if (!this.running && this.active) this.draw();
   }
 

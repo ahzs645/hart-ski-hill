@@ -6,9 +6,11 @@
  */
 
 import * as THREE from 'three';
+import { RIDE_SUN } from '../rideRenderer';
+import type { Atmosphere } from './atmosphere';
 
-const ELEVATION = THREE.MathUtils.degToRad(8);
-const AZIMUTH = THREE.MathUtils.degToRad(50);
+const ELEVATION = THREE.MathUtils.degToRad(RIDE_SUN.elevationDegrees);
+const AZIMUTH = THREE.MathUtils.degToRad(RIDE_SUN.azimuthDegrees);
 
 /** Unit vector towards the sun (x east, y up, z south). */
 export const SUN_DIR = new THREE.Vector3(
@@ -31,10 +33,15 @@ const SHADOW_REACH_M = 130;
 
 export class RideLight {
   readonly sun: THREE.DirectionalLight;
+  private readonly sky: THREE.HemisphereLight;
   private readonly texelM: number;
+  /** Towards the sun; the ride's own unless an `Atmosphere` is given. */
+  private readonly sunDir: THREE.Vector3;
 
-  constructor(scene: THREE.Scene, shadowMapSize: number) {
-    scene.add(new THREE.HemisphereLight(PALETTE.skyLight, PALETTE.groundLight, 1.75));
+  constructor(scene: THREE.Scene, shadowMapSize: number, atmosphere?: Atmosphere) {
+    this.sunDir = atmosphere?.sunDir ?? SUN_DIR;
+    this.sky = new THREE.HemisphereLight(PALETTE.skyLight, PALETTE.groundLight, 1.75);
+    scene.add(this.sky);
     const sun = new THREE.DirectionalLight(PALETTE.sun, 5.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(shadowMapSize, shadowMapSize);
@@ -55,8 +62,17 @@ export class RideLight {
     const step = this.texelM * 8;
     const target = this.sun.target.position;
     target.set(Math.round(x / step) * step, Math.round(y / step) * step, Math.round(z / step) * step);
-    this.sun.position.copy(target).addScaledVector(SUN_DIR, 450);
+    this.sun.position.copy(target).addScaledVector(this.sunDir, 450);
     this.sun.target.updateMatrixWorld();
+  }
+
+  /** Takes the colours and strengths the atmosphere worked out. */
+  apply(atmosphere: Atmosphere): void {
+    this.sun.color.copy(atmosphere.sunColor);
+    this.sun.intensity = atmosphere.sunIntensity;
+    this.sky.color.copy(atmosphere.skyLight);
+    this.sky.groundColor.copy(atmosphere.groundLight);
+    this.sky.intensity = atmosphere.skyIntensity;
   }
 }
 

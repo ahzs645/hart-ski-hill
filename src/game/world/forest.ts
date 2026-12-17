@@ -162,17 +162,24 @@ export class Forest {
 /** The models are of 9 m trees and look coarse at 25 m, so height above 8 m is drawn at half. */
 const drawnHeight = (heightM: number) => Math.min(heightM, 8 + (heightM - 8) * 0.5);
 
-/** Trees that stand clear of the runs and lifts. Only those near the hill need checking. */
-export function standingTrees(hill: Hill): HillTree[] {
+/**
+ * Trees that stand clear of the runs and lifts, at the height the LiDAR found. Only those near the
+ * hill need checking.
+ */
+export function clearTrees(hill: Hill): HillTree[] {
   const { terrain } = hill;
-  const clear = hill.trees.filter((tree) => {
+  return hill.trees.filter((tree) => {
     if (!terrain.contains(tree.x, tree.z, 10)) return true;
     return (
       hill.runs.every((run) => distanceToPath(tree.x, tree.z, run.local) > 5.5) &&
       hill.lifts.every((lift) => distanceToPath(tree.x, tree.z, lift.local) > 3.5)
     );
   });
-  return clear.map((tree) => {
+}
+
+/** The trees clear of the runs and lifts, at the height they are drawn (and hit) on the ride. */
+export function standingTrees(hill: Hill): HillTree[] {
+  return clearTrees(hill).map((tree) => {
     const heightM = drawnHeight(tree.heightM);
     return { ...tree, heightM, crownM: tree.crownM * Math.sqrt(heightM / tree.heightM) };
   });

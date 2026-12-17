@@ -110,6 +110,11 @@ function hipRoof(m: Mesher, at: (u: number, w: number) => Vec2, halfU: number, h
   }
 }
 
+/** Each house's outline on the ground: the neighbourhood's when the package has one, else the hill's buildings. */
+export function houseFootprints(hill: Hill): [number, number][][] {
+  return hill.neighbourhood?.buildings ?? hill.buildings.map((b) => b.local.map((p): [number, number] => [p.x, p.z]));
+}
+
 export function createHouses(footprints: [number, number][][], land: Land): THREE.Mesh {
   const m = new Mesher();
   footprints.forEach((footprint, n) => {

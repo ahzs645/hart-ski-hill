@@ -1,29 +1,19 @@
-/** Snow thrown up by the rider: soft puffs that spread and fade. */
+/** Snow thrown up by the rider: soft puffs that spread and fade. How they move is `sprayPuffs.ts`. */
 
 import * as THREE from 'three';
-
-const COUNT = 420;
-
-interface Puff {
-  velocity: THREE.Vector3;
-  age: number;
-  life: number;
-  size: number;
-}
+import { SprayPuffs } from './sprayPuffs';
 
 export class SnowSpray {
   readonly points: THREE.Points;
-  private readonly position = new THREE.BufferAttribute(new Float32Array(COUNT * 3), 3);
-  private readonly look = new THREE.BufferAttribute(new Float32Array(COUNT * 2), 2);
-  private readonly puffs: Puff[] = [];
+  private readonly puffs = new SprayPuffs();
+  private readonly position = new THREE.BufferAttribute(this.puffs.position, 3);
+  private readonly look = new THREE.BufferAttribute(this.puffs.look, 2);
   private readonly material: THREE.ShaderMaterial;
-  private next = 0;
 
   constructor() {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', this.position.setUsage(THREE.DynamicDrawUsage));
     geometry.setAttribute('aLook', this.look.setUsage(THREE.DynamicDrawUsage));
-    for (let i = 0; i < COUNT; i++) this.puffs.push({ velocity: new THREE.Vector3(), age: 1, life: 0, size: 0 });
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -59,42 +49,19 @@ export class SnowSpray {
   }
 
   emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, sizeM: number): void {
-    const puff = this.puffs[this.next];
-    const i = this.next;
-    this.next = (this.next + 1) % COUNT;
-    puff.velocity.set(vx, vy, vz);
-    puff.age = 0;
-    puff.life = 0.45 + Math.random() * 0.6;
-    puff.size = sizeM * (0.6 + Math.random() * 0.8);
-    this.position.setXYZ(i, x, y, z);
+    this.puffs.emit(x, y, z, vx, vy, vz, sizeM);
+    this.position.needsUpdate = true;
   }
 
   update(dt: number): void {
-    for (let i = 0; i < COUNT; i++) {
-      const puff = this.puffs[i];
-      puff.age += dt;
-      if (puff.age >= puff.life) {
-        this.look.setXY(i, 0, 0);
-        continue;
-      }
-      const drag = Math.exp(-2.4 * dt);
-      puff.velocity.multiplyScalar(drag);
-      puff.velocity.y -= 4.2 * dt;
-      this.position.setXYZ(
-        i,
-        this.position.getX(i) + puff.velocity.x * dt,
-        this.position.getY(i) + puff.velocity.y * dt,
-        this.position.getZ(i) + puff.velocity.z * dt,
-      );
-      const t = puff.age / puff.life;
-      this.look.setXY(i, puff.size * (0.5 + 1.9 * t), 0.5 * (1 - t) * Math.min(1, t * 10));
-    }
+    this.puffs.step(dt);
     this.position.needsUpdate = true;
     this.look.needsUpdate = true;
   }
 
   clear(): void {
-    for (const puff of this.puffs) puff.age = puff.life = 0;
-    this.update(0);
+    this.puffs.clear();
+    this.position.needsUpdate = true;
+    this.look.needsUpdate = true;
   }
 }

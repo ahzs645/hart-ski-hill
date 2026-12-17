@@ -24,6 +24,8 @@ export interface SnowTextures {
   tracks: THREE.Texture;
   tracksCentre: THREE.Vector2;
   tracksSpan: number;
+  /** Towards the sun, for the glints; the ride's own when absent. */
+  sunDir?: THREE.Vector3;
 }
 
 export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial {
@@ -38,7 +40,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
       uTracks: { value: t.tracks },
       uTracksCentre: { value: t.tracksCentre },
       uTracksSpan: { value: t.tracksSpan },
-      uSunDir: { value: SUN_DIR },
+      uSunDir: { value: t.sunDir ?? SUN_DIR },
     });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vSnowPos;')

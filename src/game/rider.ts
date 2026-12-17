@@ -237,6 +237,8 @@ export class Rider {
       new THREE.MeshStandardMaterial({ color: '#d9662f', roughness: 0.7, side: THREE.DoubleSide }),
     );
     this.suit.frustumCulled = false;
+    // Its cloth changes shape every frame: a host drawing the figure elsewhere leaves it out by this name.
+    this.suit.name = 'wingsuit';
 
     this.group.add(
       this.board, ...this.skis, ...this.poles, ...this.boots, ...this.shins, ...this.thighs,

@@ -5,7 +5,7 @@
  */
 
 import * as THREE from 'three';
-import { PALETTE, SUN_DIR } from './light';
+import { Atmosphere } from './atmosphere';
 
 const VERTEX = /* glsl */ `
   varying vec2 vUv;
@@ -52,9 +52,11 @@ export class PostPipeline {
   private readonly upMaterial: THREE.ShaderMaterial;
   private readonly finalMaterial: THREE.ShaderMaterial;
   contactShading: boolean;
+  private readonly atmosphere: Atmosphere;
 
-  constructor(renderer: THREE.WebGLRenderer, quality: PostQuality) {
+  constructor(renderer: THREE.WebGLRenderer, quality: PostQuality, atmosphere = new Atmosphere()) {
     this.renderer = renderer;
+    this.atmosphere = atmosphere;
     this.contactShading = quality.contactShading;
     const half = { type: THREE.HalfFloatType, depthBuffer: false };
     this.scene = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: quality.samples });
@@ -188,13 +190,14 @@ export class PostPipeline {
         uRays: { value: 0 },
         uSunView: { value: this.sunView },
         uUpView: { value: new THREE.Vector3() },
-        uHaze: { value: new THREE.Color(PALETTE.haze) },
-        uHorizon: { value: new THREE.Color(PALETTE.horizon) },
+        uHaze: { value: atmosphere.haze },
+        uHorizon: { value: atmosphere.horizon },
+        uHazeM: atmosphere.uniforms.uHazeM,
       },
       /* glsl */ `
       varying vec2 vUv;
       uniform sampler2D tScene, tShade, tRays, tGlow;
-      uniform float uShade, uRays;
+      uniform float uShade, uRays, uHazeM;
       uniform vec3 uSunView, uUpView, uHaze, uHorizon;
       ${DEPTH}
       void main() {
@@ -211,7 +214,7 @@ export class PostPipeline {
         vec3 flatSun = normalize(uSunView - uUpView * dot(uSunView, uUpView));
         float side = 0.5 + 0.5 * dot(flatDir, flatSun);
         vec3 haze = mix(uHaze, uHorizon, side * side);
-        float amount = 1.0 - exp(-pow(far / 3000.0, 1.25));
+        float amount = 1.0 - exp(-pow(far / uHazeM, 1.25));
         c = mix(c, haze, amount * solid * 0.96);
         c += texture2D(tRays, vUv).rgb * vec3(1.0, 0.78, 0.56) * uRays;
         c += texture2D(tGlow, vUv).rgb * 0.09;
@@ -274,10 +277,12 @@ export class PostPipeline {
       this.draw(this.shadeBlurMaterial, this.shadeBlur);
     }
 
-    this.sunView.copy(SUN_DIR).transformDirection(camera.matrixWorldInverse);
+    const sunDir = this.atmosphere.sunDir;
+    this.sunView.copy(sunDir).transformDirection(camera.matrixWorldInverse);
     this.finalMaterial.uniforms.uUpView.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
-    this.sunScreen.copy(camera.position).addScaledVector(SUN_DIR, 1000).project(camera);
-    const ahead = THREE.MathUtils.smoothstep(-this.sunView.z, 0.35, 0.8);
+    this.sunScreen.copy(camera.position).addScaledVector(sunDir, 1000).project(camera);
+    // No rays from a sun behind cloud or under the horizon.
+    const ahead = THREE.MathUtils.smoothstep(-this.sunView.z, 0.35, 0.8) * this.atmosphere.uniforms.uSunShow.value;
     if (ahead > 0) {
       this.raysMaterial.uniforms.uSun.value.set(this.sunScreen.x * 0.5 + 0.5, this.sunScreen.y * 0.5 + 0.5);
       this.draw(this.raysMaterial, this.rays);

@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
 import { SEAM_M, type HillTree } from '../../terrain/surroundings';
+import type { Terrain } from '../../terrain/terrain';
+import type { Atmosphere } from './atmosphere';
 import { PALETTE, SUN_DIR } from './light';
 import type { RunField } from './runField';
 import { createSnowMaterial } from './snowMaterial';
@@ -18,8 +20,21 @@ function hash(x: number, z: number): number {
   return s - Math.floor(s);
 }
 
+/** The paint, and a way to bake its shadows again for another sun. */
+interface GroundPaint {
+  texture: THREE.DataTexture;
+  rebake(sun: { x: number; y: number; z: number }): void;
+}
+
 /** Roads and forest floor as paint, and the baked sun in its alpha. */
-function paintGround(hill: Hill, trees: HillTree[], origin: THREE.Vector2, span: number, size: number): THREE.DataTexture {
+function paintGround(
+  hill: Hill,
+  trees: HillTree[],
+  origin: THREE.Vector2,
+  span: number,
+  size: number,
+  sunDir: THREE.Vector3,
+): GroundPaint {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -89,9 +104,12 @@ function paintGround(hill: Hill, trees: HillTree[], origin: THREE.Vector2, span:
       }
     }
   }
-  const sun = bakeSun({ size, cellM: cell, ground, tops, sun: SUN_DIR });
   const data = new Uint8Array(image.data.buffer.slice(0));
-  for (let i = 0; i < sun.length; i++) data[i * 4 + 3] = sun[i];
+  const bake = (towards: { x: number; y: number; z: number }) => {
+    const sun = bakeSun({ size, cellM: cell, ground, tops, sun: towards });
+    for (let i = 0; i < sun.length; i++) data[i * 4 + 3] = sun[i];
+  };
+  bake(sunDir);
 
   const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -100,14 +118,57 @@ function paintGround(hill: Hill, trees: HillTree[], origin: THREE.Vector2, span:
   texture.generateMipmaps = true;
   texture.anisotropy = 8;
   texture.needsUpdate = true;
-  return texture;
+  return {
+    texture,
+    rebake(towards) {
+      // A sun at or under the horizon lights nothing directly: the last shadows stay, unseen.
+      if (towards.y <= 0.005) return;
+      bake(towards);
+      texture.needsUpdate = true;
+    },
+  };
 }
 
-interface Surface {
+/** A mesh as plain numbers, in the hill's frame: positions, normals and linear colours by vertex. */
+export interface Surface {
   positions: number[];
   normals: number[];
   colors: number[];
   indices: number[];
+}
+
+/**
+ * The snow of each jump and mogul field, one patch each: a 0.4 m grid over its box, just above the
+ * shaped surface, with quads only where the snow is raised. The ride draws these over the ground;
+ * a host drawing the ride elsewhere is given the same patches (`rideParts.ts`).
+ */
+export function shapedSnow(terrain: Pick<Terrain, 'elevationAt'>, shapes: SnowShape[]): Surface[] {
+  return shapes.map(({ box }) => {
+    const cell = 0.4;
+    const cols = Math.ceil((box.x1 - box.x0) / cell) + 1;
+    const rows = Math.ceil((box.z1 - box.z0) / cell) + 1;
+    const patch: Surface = { positions: [], normals: [], colors: [], indices: [] };
+    const lift: number[] = [];
+    const top = (x: number, z: number) => terrain.elevationAt(x, z) + shapedHeight(shapes, x, z);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = box.x0 + c * cell;
+        const z = box.z0 + r * cell;
+        lift.push(shapedHeight(shapes, x, z));
+        const nx = top(x - 0.3, z) - top(x + 0.3, z);
+        const nz = top(x, z - 0.3) - top(x, z + 0.3);
+        const len = Math.hypot(nx, 0.6, nz);
+        patch.positions.push(x, top(x, z) + 0.004, z);
+        patch.normals.push(nx / len, 0.6 / len, nz / len);
+        patch.colors.push(0.93, 0.95, 1);
+        if (r === 0 || c === 0) continue;
+        const d = r * cols + c;
+        const corners = [d - cols - 1, d - cols, d - 1, d];
+        if (corners.some((k) => lift[k] > 0)) patch.indices.push(d - cols - 1, d - 1, d - cols, d - cols, d - 1, d);
+      }
+    }
+    return patch;
+  });
 }
 
 function toMesh(surface: Surface, material: THREE.Material, name: string): THREE.Mesh {
@@ -128,9 +189,17 @@ export interface GroundOptions {
   trees: HillTree[];
   tracks: SnowTracks;
   paintSize: number;
+  /** The light to bake and glint by; the ride's own when absent. */
+  atmosphere?: Atmosphere;
 }
 
-export function createGround(hill: Hill, { field, shapes, trees, tracks, paintSize }: GroundOptions): THREE.Group {
+/** The ground, and a way to bake its long shadows again when the sun moves (`Atmosphere`). */
+export type RideGroundMesh = THREE.Group & { rebakeSun(sun: { x: number; y: number; z: number }): void };
+
+export function createGround(
+  hill: Hill,
+  { field, shapes, trees, tracks, paintSize, atmosphere }: GroundOptions,
+): RideGroundMesh {
   const { terrain, land } = hill;
   const span = hill.meta.trees?.spanM ?? Math.max(terrain.localWidth, terrain.localHeight);
   const origin = new THREE.Vector2(hill.meta.trees?.x ?? 0, hill.meta.trees?.z ?? 0);
@@ -145,18 +214,21 @@ export function createGround(hill: Hill, { field, shapes, trees, tracks, paintSi
   fieldTexture.magFilter = fieldTexture.minFilter = THREE.LinearFilter;
   fieldTexture.needsUpdate = true;
 
+  const sunDir = atmosphere?.sunDir ?? SUN_DIR;
+  const paint = paintGround(hill, trees, origin, span, paintSize, sunDir);
   const material = createSnowMaterial({
     field: fieldTexture,
     fieldSize: new THREE.Vector2((field.width - 1) * field.cellM, (field.height - 1) * field.cellM),
-    paint: paintGround(hill, trees, origin, span, paintSize),
+    paint: paint.texture,
     paintOrigin: origin,
     paintSpan: span,
     tracks: tracks.texture,
     tracksCentre: tracks.centre,
     tracksSpan: tracks.spanM,
+    sunDir,
   });
 
-  const group = new THREE.Group();
+  const group = Object.assign(new THREE.Group(), { rebakeSun: (sun: { x: number; y: number; z: number }) => paint.rebake(sun) });
   group.name = 'ground';
   const push = (s: Surface, x: number, y: number, z: number, step: number, tint: THREE.Color | null = null) => {
     const nx = land.elevationAt(x - step, z) - land.elevationAt(x + step, z);
@@ -183,30 +255,7 @@ export function createGround(hill: Hill, { field, shapes, trees, tracks, paintSi
   group.add(toMesh(inner, material, 'terrain'));
 
   // Shaped snow is finer than the hill's grid, so it gets a mesh of its own on top.
-  for (const { box } of shapes) {
-    const cell = 0.4;
-    const cols = Math.ceil((box.x1 - box.x0) / cell) + 1;
-    const rows = Math.ceil((box.z1 - box.z0) / cell) + 1;
-    const patch = empty();
-    const lift: number[] = [];
-    const top = (x: number, z: number) => terrain.elevationAt(x, z) + shapedHeight(shapes, x, z);
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x = box.x0 + c * cell;
-        const z = box.z0 + r * cell;
-        lift.push(shapedHeight(shapes, x, z));
-        const nx = top(x - 0.3, z) - top(x + 0.3, z);
-        const nz = top(x, z - 0.3) - top(x, z + 0.3);
-        const len = Math.hypot(nx, 0.6, nz);
-        patch.positions.push(x, top(x, z) + 0.004, z);
-        patch.normals.push(nx / len, 0.6 / len, nz / len);
-        patch.colors.push(0.93, 0.95, 1);
-        if (r === 0 || c === 0) continue;
-        const d = r * cols + c;
-        const corners = [d - cols - 1, d - cols, d - 1, d];
-        if (corners.some((k) => lift[k] > 0)) quad(patch, d - cols - 1, d - cols, d - 1, d);
-      }
-    }
+  for (const patch of shapedSnow(terrain, shapes)) {
     const mesh = toMesh(patch, material, 'shaped-snow');
     mesh.castShadow = true;
     group.add(mesh);

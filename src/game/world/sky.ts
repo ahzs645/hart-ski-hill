@@ -1,19 +1,23 @@
 /** Sky dome: gradient, sun disc and glow, and thin streaks of high cloud. */
 
 import * as THREE from 'three';
-import { PALETTE, SUN_DIR } from './light';
+import { Atmosphere } from './atmosphere';
 
-export function createSky(radius: number): THREE.Mesh {
+/** The dome, drawn from `atmosphere`'s sun and colours (the ride's own when none is given). */
+export function createSky(radius: number, atmosphere = new Atmosphere()): THREE.Mesh {
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
     uniforms: {
-      uSun: { value: SUN_DIR },
-      uZenith: { value: new THREE.Color(PALETTE.zenith) },
-      uMid: { value: new THREE.Color(PALETTE.mid) },
-      uHorizon: { value: new THREE.Color(PALETTE.horizon) },
-      uHaze: { value: new THREE.Color(PALETTE.haze) },
+      uSun: { value: atmosphere.sunDir },
+      uZenith: { value: atmosphere.zenith },
+      uMid: { value: atmosphere.mid },
+      uHorizon: { value: atmosphere.horizon },
+      uHaze: { value: atmosphere.haze },
+      uSunShow: atmosphere.uniforms.uSunShow,
+      uCloud: atmosphere.uniforms.uCloud,
+      uDay: atmosphere.uniforms.uDay,
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -23,6 +27,7 @@ export function createSky(radius: number): THREE.Mesh {
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 uSun, uZenith, uMid, uHorizon, uHaze;
+      uniform float uSunShow, uCloud, uDay;
       varying vec3 vDir;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) {
@@ -43,9 +48,10 @@ export function createSky(radius: number): THREE.Mesh {
         vec2 p = d.xz / (d.y + 0.12);
         float streak = noise(p * vec2(1.1, 5.0)) * 0.6 + noise(p * vec2(2.7, 13.0) + 4.0) * 0.4;
         float cloud = smoothstep(0.6, 0.85, streak) * smoothstep(0.03, 0.14, up) * (1.0 - smoothstep(0.45, 0.8, up));
-        c = mix(c, mix(vec3(0.95, 0.72, 0.74), vec3(1.25, 0.95, 0.72), side * side), cloud * 0.4);
-        c += vec3(1.0, 0.62, 0.34) * (pow(sun, 10.0) * 0.28 + pow(sun, 70.0) * 0.55);
-        c += vec3(1.0, 0.86, 0.62) * (pow(sun, 900.0) * 3.0 + smoothstep(0.99965, 0.9999, sun) * 14.0);
+        // Under full cloud the streaks are lost in it; at night they are not lit.
+        c = mix(c, mix(vec3(0.95, 0.72, 0.74), vec3(1.25, 0.95, 0.72), side * side) * uDay, cloud * 0.4 * (1.0 - uCloud));
+        c += vec3(1.0, 0.62, 0.34) * (pow(sun, 10.0) * 0.28 + pow(sun, 70.0) * 0.55) * uSunShow;
+        c += vec3(1.0, 0.86, 0.62) * (pow(sun, 900.0) * 3.0 + smoothstep(0.99965, 0.9999, sun) * 14.0) * uSunShow;
         gl_FragColor = vec4(c, 1.0);
       }`,
   });
