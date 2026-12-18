@@ -19,6 +19,9 @@ export interface ControlHandlers {
   onTouchChange: (touch: boolean) => void;
 }
 
+export type ThumbButton = 'jump' | 'boost' | 'grab';
+export type ThumbPhase = 'down' | 'up' | 'cancel';
+
 /** Thumb travel to steering: still near the middle, finer for small moves. */
 export function stickToInput(dx: number, dy: number): { steer: number; tuck: boolean; brake: boolean } {
   const x = Math.max(-1, Math.min(1, dx / STICK_PX));
@@ -52,19 +55,18 @@ export class RideControls {
     zone.addEventListener('pointermove', this.stickMove);
     for (const end of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) zone.addEventListener(end, this.stickUp);
     root.querySelectorAll<HTMLElement>('[data-touch]').forEach((button) => {
-      const name = button.dataset.touch!;
+      const name = button.dataset.touch;
+      if (name !== 'boost' && name !== 'grab' && name !== 'jump') return;
       button.addEventListener('pointerdown', (event) => {
         event.preventDefault();
         button.setPointerCapture(event.pointerId);
-        this.held.set(name, event.pointerId);
+        this.press(name, 'down', event.pointerId);
         button.classList.add('is-held');
-        if (name === 'jump') this.handlers.onJumpDown();
       });
       const release = (event: PointerEvent) => {
         if (this.held.get(name) !== event.pointerId) return;
-        this.held.delete(name);
+        this.press(name, event.type === 'pointerup' ? 'up' : 'cancel', event.pointerId);
         button.classList.remove('is-held');
-        if (name === 'jump') this.handlers.onJumpUp(event.type !== 'pointerup');
       };
       button.addEventListener('pointerup', release);
       button.addEventListener('pointercancel', release);
@@ -76,6 +78,18 @@ export class RideControls {
     root.addEventListener('pointermove', this.lookMove);
     for (const end of ['pointerup', 'pointercancel'] as const) root.addEventListener(end, this.lookUp);
     this.setTouch(window.matchMedia('(pointer: coarse)').matches);
+  }
+
+  /** A host button has no pointer in the canvas. Keep holds independent of steering and each other. */
+  press(name: ThumbButton, phase: ThumbPhase, pointer = -1): void {
+    if (phase === 'down') {
+      if (this.held.has(name)) return;
+      this.held.set(name, pointer);
+      if (name === 'jump') this.handlers.onJumpDown();
+    } else if (this.held.get(name) === pointer) {
+      this.held.delete(name);
+      if (name === 'jump') this.handlers.onJumpUp(phase === 'cancel');
+    }
   }
 
   private setTouch(touch: boolean): void {

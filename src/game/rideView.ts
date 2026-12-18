@@ -11,7 +11,7 @@ import type { Vec2 } from '../hill/types';
 import { DEFAULT_LAYER_STATE, LIFT_COLOR, MapRenderer } from '../map/mapRenderer';
 import { groomingOf } from '../hill/grooming';
 import { RideAudio } from './audio';
-import { RideControls } from './controls';
+import { RideControls, type ThumbButton, type ThumbPhase } from './controls';
 import { LiftRide } from './liftRide';
 import { PhotoBar, pictureOf, saveFile } from './photoBar';
 import { PhotoCamera } from './photoCamera';
@@ -50,6 +50,7 @@ export { siderealDegrees, starsUp } from './world/nightSky';
 export { createRideStage } from './world/rideStage';
 export { clearTrees, LiftCarriers, rideScenery, RiderFigure, routeMesh, SprayPuffs, SPRAY_PUFFS, type PlainMesh } from './rideParts';
 export type { Gear } from './rider';
+export type { ThumbPhase } from './controls';
 export type { RunField } from './world/runField';
 export type {
   LinearRgb,
@@ -72,8 +73,28 @@ export interface RideStartOptions {
   label?: string;
 }
 
+export type RideAction = 'respawn' | 'camera' | 'map' | 'gear' | 'lift' | 'replay' | 'photo' | 'lamp' | 'falls' | 'sound' | 'pause';
+export type RideCommand = RideAction | 'wing' | ThumbButton;
+
+/** A host can supply native buttons. Steering and all game state stay with the rider. */
+export interface RideControlState {
+  visible: boolean;
+  camera: string;
+  skis: boolean;
+  sound: boolean;
+  falls: boolean;
+  lamp: boolean;
+  lift: string;
+  grab: boolean;
+  boost: number;
+  charge: number;
+  wing: string;
+  flying: boolean;
+}
+
 export interface RideCallbacks {
   onOpenMap: () => void;
+  onControls?: (state: RideControlState) => void;
 }
 
 export interface RideViewOptions {
@@ -828,6 +849,7 @@ export class RideView {
     this.spawn = { x: spawn.x, z: spawn.z, heading, label };
     this.resetToSpawn(true);
     this.showSchoolIfNeeded();
+    this.publishControls();
   }
 
   respawn(): void {
@@ -898,42 +920,80 @@ export class RideView {
 
   // ---- UI/input ----
 
+  private nextControls = 0;
+  private previousControls = '';
+
+  // The host doesn't need a frame stream. Send changed button labels and meters only.
+  private publishControls(): void {
+    if (!this.callbacks.onControls) return;
+    const state: RideControlState = {
+      visible: !this.paused && !this.photo && !this.replayMode && !!this.tunerPanel.hidden && !this.root.classList.contains('is-hud-hidden'),
+      camera: CAMERA_NAMES[this.cameraMode],
+      skis: this.ride.gear === 'skis',
+      sound: !this.audio.isMuted,
+      falls: this.tuning.falls,
+      lamp: this.lampOn,
+      lift: this.liftButton.hidden ? '' : this.liftButton.textContent ?? '',
+      grab: this.grabButton.textContent === 'Grab',
+      boost: Math.round(clamp(this.boost, 0, 1) * 100),
+      charge: Math.round(jumpCharge(this.jumpHeld ?? 0) * 100),
+      wing: this.abilityEls.wing.state.textContent || 'Ready',
+      flying: this.abilities.wing.active > 0,
+    };
+    const key = JSON.stringify(state);
+    if (key === this.previousControls) return;
+    this.previousControls = key;
+    this.callbacks.onControls(state);
+  }
+
+  command(action: RideCommand, phase?: ThumbPhase): void {
+    if (action === 'jump' || action === 'boost' || action === 'grab') {
+      if (!phase || (phase === 'down' && (!this.active || this.paused || this.photo || this.replayMode))) return;
+      if (phase === 'down') this.audio.resume();
+      this.controls.press(action, phase);
+    } else {
+      this.audio.resume();
+      if (action === 'respawn') {
+        if (this.paused) this.setPaused(false, true);
+        this.respawn();
+      } else if (action === 'camera') this.cycleCamera();
+      else if (action === 'map') this.callbacks.onOpenMap();
+      else if (action === 'gear') this.toggleGear();
+      else if (action === 'lift') this.toggleLift();
+      else if (action === 'wing') this.activateAbility('wing');
+      else if (action === 'replay') {
+        this.setPaused(false, true);
+        this.toggleReplay();
+      } else if (action === 'photo') {
+        this.setPaused(false, true);
+        this.togglePhoto();
+      } else if (action === 'lamp') this.toggleLamp();
+      else if (action === 'falls') {
+        this.setFalls(!this.tuning.falls);
+        try {
+          localStorage.setItem('hart-ski-falls', this.tuning.falls ? 'on' : 'off');
+        } catch {
+          // The choice lasts for this visit only.
+        }
+      } else if (action === 'sound') this.toggleMute();
+      else if (action === 'pause') this.setPaused(!this.paused);
+    }
+    this.publishControls();
+  }
+
   private bindUi(): void {
     this.root.querySelectorAll<HTMLButtonElement>('[data-action]').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.stopPropagation();
-        this.audio.resume();
         const action = button.dataset.action;
-        if (action === 'respawn') {
-          if (this.paused) this.setPaused(false, true);
-          this.respawn();
-        } else if (action === 'camera') this.cycleCamera();
-        else if (action === 'map') this.callbacks.onOpenMap();
-        else if (action === 'gear') this.toggleGear();
-        else if (action === 'lift') this.toggleLift();
-        else if (action === 'replay') {
-          this.setPaused(false, true);
-          this.toggleReplay();
-        } else if (action === 'photo') {
-          this.setPaused(false, true);
-          this.togglePhoto();
-        } else if (action === 'lamp') this.toggleLamp();
-        else if (action === 'times') {
+        if (action === 'times') {
+          this.audio.resume();
           const opens = Boolean(this.timesList.hidden);
           if (opens) writeTimes(this.timesList, this.hill.runs, this.times, this.ride.gear);
           this.timesList.hidden = !opens;
           button.setAttribute('aria-expanded', String(opens));
           this.pauseEl.classList.toggle('is-times', opens);
-        } else if (action === 'falls') {
-          this.setFalls(!this.tuning.falls);
-          try {
-            localStorage.setItem('hart-ski-falls', this.tuning.falls ? 'on' : 'off');
-          } catch {
-            // The choice lasts for this visit only.
-          }
-        }
-        else if (action === 'sound') this.toggleMute();
-        else if (action === 'pause') this.setPaused(!this.paused);
+        } else this.command(action as RideAction);
       });
     });
 
@@ -1911,6 +1971,10 @@ export class RideView {
       this.draw(dt);
     }
     this.showCharge();
+    if (this.callbacks.onControls && now >= this.nextControls) {
+      this.nextControls = now + 100;
+      this.publishControls();
+    }
     this.watchFrameRate(now);
     this.rafId = requestAnimationFrame(this.tick);
   };
