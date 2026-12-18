@@ -919,7 +919,7 @@ export class RideView {
           this.togglePhoto();
         } else if (action === 'lamp') this.toggleLamp();
         else if (action === 'times') {
-          const opens = this.timesList.hidden;
+          const opens = Boolean(this.timesList.hidden);
           if (opens) writeTimes(this.timesList, this.hill.runs, this.times, this.ride.gear);
           this.timesList.hidden = !opens;
           button.setAttribute('aria-expanded', String(opens));
