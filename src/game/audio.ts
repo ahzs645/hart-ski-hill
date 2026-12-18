@@ -1,18 +1,15 @@
 /**
  * Ride audio: the snow and the wind (`snowSound.ts`), the boost and the cues, made with Web Audio,
  * and music if the page gives some. It starts after a click or key, as browsers require.
- * The final soft limiter follows Cold Smoke’s approach (MIT, Copyright (c) 2026 Huisky, NOTICE.md).
+ * All effects run through Cold Smoke's mixer (MIT, Copyright (c) 2026 Huisky, NOTICE.md).
  */
 
-import { prepareSnowSound, SnowSound, STILL, type SnowState } from './snowSound';
+import { prepareSnowSound, SnowSound } from './snowSound';
+import type { SoundFrame } from './coldSmokeSound';
 import type { TreeHit } from './riding';
-
-/** How loud the ride is, all of it. */
-const LEVEL = 0.6;
 
 export class RideAudio {
   private ctx: AudioContext | null = null;
-  private master: GainNode | null = null;
   private snow: SnowSound | null = null;
   private boostGain: GainNode | null = null;
   private musicEl: HTMLAudioElement | null = null;
@@ -43,7 +40,7 @@ export class RideAudio {
           window.AudioContext ??
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (Ctor) {
-          this.ctx = new Ctor();
+          this.ctx = new Ctor({ latencyHint: 'interactive' });
           this.buildGraph(this.ctx);
         }
       }
@@ -65,8 +62,8 @@ export class RideAudio {
   }
 
   /** What the ride is doing this frame; nothing for a ride that stands still or is paused. */
-  setMotion(state: Partial<SnowState> = {}): void {
-    this.snow?.update({ ...STILL, ...state });
+  setMotion(state: Partial<SoundFrame> = {}): void {
+    this.snow?.update(state);
   }
 
   setAway(away: boolean): void {
@@ -85,9 +82,7 @@ export class RideAudio {
 
   private applyMute(): void {
     const quiet = this.quiet;
-    if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(quiet ? 0 : LEVEL, this.ctx.currentTime, quiet ? 0.025 : 0.15);
-    }
+    this.snow?.mute(quiet);
     if (this.musicEl) {
       if (quiet) this.musicEl.pause();
       else void this.musicEl.play().catch(() => undefined);
@@ -104,8 +99,9 @@ export class RideAudio {
   }
 
   /** Meeting the snow at `impact` m/s. */
-  land(impact: number): void {
-    this.snow?.land(impact);
+  land(impact: number, airTime = 0): void {
+    // Cold Smoke leaves small bumps quiet, with half the impact for a short, hard hit.
+    if (airTime > 0.14 || impact > 1.6) this.snow?.land(impact * (airTime > 0.14 ? 1 : 0.5));
   }
 
   crash(side = 0): void {
@@ -126,9 +122,8 @@ export class RideAudio {
     this.snow?.pass(side, close, speed);
   }
 
-  /** A pole touched on one side in a turn, or both when pushing. */
-  pole(side: number | null): void {
-    this.snow?.pole(side);
+  pole(): void {
+    this.snow?.pole();
   }
 
   rail(): void {
@@ -161,7 +156,6 @@ export class RideAudio {
       // ignore
     }
     this.ctx = null;
-    this.master = null;
     this.snow = null;
     this.boostGain = null;
   }
@@ -195,23 +189,7 @@ export class RideAudio {
   // ---- Web Audio effects ----
 
   private buildGraph(ctx: AudioContext): void {
-    const master = ctx.createGain();
-    master.gain.value = this.quiet ? 0 : LEVEL;
-    // Leave the quiet detail alone and round off peaks when several sounds coincide.
-    const ceiling = ctx.createWaveShaper();
-    const curve = new Float32Array(2049);
-    for (let i = 0; i < curve.length; i++) {
-      const x = (i / (curve.length - 1) - 0.5) * 3.2;
-      const over = Math.abs(x) - 0.65;
-      curve[i] = over <= 0 ? x : Math.sign(x) * (0.65 + 0.25 * Math.tanh(over / 0.25));
-    }
-    ceiling.curve = curve;
-    const trim = ctx.createGain();
-    trim.gain.value = 1 / 1.6;
-    master.connect(trim).connect(ceiling).connect(ctx.destination);
-    this.master = master;
-
-    this.snow = new SnowSound(ctx, master);
+    this.snow = new SnowSound(ctx, this.quiet);
 
     // Boost rumble.
     const boostSource = ctx.createBufferSource();
@@ -225,7 +203,7 @@ export class RideAudio {
     boostGain.gain.value = 0;
     boostSource.connect(boostFilter);
     boostFilter.connect(boostGain);
-    boostGain.connect(master);
+    boostGain.connect(this.snow.rig.bus);
     boostSource.start();
     this.boostGain = boostGain;
   }
@@ -244,7 +222,7 @@ export class RideAudio {
   }
 
   private noiseBurst(duration: number, type: BiquadFilterType, freq: number, q: number, gainValue: number): void {
-    if (!this.ctx || !this.master) return;
+    if (!this.ctx || !this.snow) return;
     try {
       const ctx = this.ctx;
       const t = ctx.currentTime;
@@ -260,7 +238,7 @@ export class RideAudio {
       gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
       source.connect(filter);
       filter.connect(gain);
-      gain.connect(this.master);
+      gain.connect(this.snow.rig.bus);
       source.start(t);
       source.stop(t + duration + 0.05);
     } catch {

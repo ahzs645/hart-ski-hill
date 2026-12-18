@@ -67,7 +67,7 @@ The site uses a relative base (`./`) and resolves every hill file from `import.m
 - **Stars** (`world/nightSky.ts`, `world/stars.ts`): the 1,267 stars you can see, where they stand over the hill at that hour, when a host gives `RideConditions.stars`; cloud hides them.
 - **Wind** (`breeze.ts`): one wind for the falling snow, the snow thrown up, the sound and the trees, which let their snow down in a gust. It moves nothing that matters to the ride.
 - **Trees.** Brush a branch to hear the needles rustle on that side. A trunk gives a wooden knock or a sharp crack followed by falling snow. The sound depends on how fast you hit the trunk head-on, how much you glance off it and whether the tree is bare. Even with falls turned off you hear the impact. The replay keeps the force and direction of each hit.
-- **Sound.** Press `U` to mute. The quiet glide swells into a scrape on the outside of a turn as the edges bite and the rider puts weight on them. Sliding sideways adds a lower, rougher sound, even with the brake off. Hard snow gives the scrape a sharper edge. In powder it softens. Wind follows the rider’s speed relative to each gust. The snow packs and scatters on takeoff. Landings respond to the force of impact and how much powder is underfoot. Poles, branches, the running bases and the edges share the same compressor. A soft limiter catches loud peaks. Pausing or leaving the window fades the sound out. Music plays if you add some (below).
+- **Sound.** Press `U` to mute. [Cold Smoke’s instrument](NOTICE.md) turns the speed, edge angle, load and sideways slip into the glide, the scrape on the outside of a turn and the snow falling back. A quick change of pressure makes packed snow creak. Powder muffles the edges. Wind follows the rider’s speed relative to each gust. Landings respond to the force and duration of the jump. The ride adds its own takeoff and trunk impacts through the same compressor and limiter. Pausing or leaving the window fades the sound out. Music plays if you add some (below).
 - The ride fills the window; the page header and sidebar return with the trail map (`M`, or the map button in the run pill). Top left: pause, run, respawn and map. Top centre: timer. Top right: a round minimap of the same winter map, with the way ahead always up, N just inside its rim, and a red sign towards the nearest lift when none is on it. Bottom left: boost, speed and Wing; Suit, Drink and the score appear only when they apply. Altitude and drop are in the pause panel.
 - Default spawn is **Terrain Park**; also starts from the longest easy run (fallback), a selected run in the trail map ("Ride this run in 3D"), or the planned route ("Ride this route in 3D") with the route shown on the terrain and minimap.
 
@@ -133,7 +133,8 @@ src/
                            terminals.ts, models.ts (chairs, cabins, bars), carriers.ts (the moving ones)
     audio.ts               boost and cues made with Web Audio; music if there is any
     snowThrown.ts          what the rider throws into the air, and when (no drawing)
-    snowSound.ts           the snow and the wind, from what the rider is doing (after Cold Smoke, `NOTICE.md`)
+    coldSmokeSound.ts      Cold Smoke’s Web Audio instrument and mixer (see NOTICE.md)
+    snowSound.ts           idle buffer preparation, the ride clock and extra cues for jumps and trees
 scripts/
   hills/<id>.json          one hill's config: everything about it the scripts need (below)
   fetch_sources.py         fetches a hill's OSM and DEM extracts, as its config says, to a folder of your choice
@@ -170,6 +171,8 @@ public/hills/revelstoke/   the same for Revelstoke Mountain Resort, a large hill
 ### Music and ski map images
 
 None is included. Tracks put in `public/music/` play on the ride, and a hill can name a ski map image (`skimap`, below). Git ignores both, so that nothing without a licence is committed by accident. `npm run build` does copy them into `dist/`: never publish a build that holds a file you have no right to share.
+
+The browser smoke test renders a glide, turns in both directions and a landing in powder through the built instrument. To compare the stereo samples with the original, set `COLD_SMOKE_DIR` to a local Cold Smoke checkout when running `npm run check`. The game needs no reference checkout or network connection for sound.
 
 The look of the ride is modelled on [Bonvo Ride](https://bonvo.ski), a commercial product. None of its code, models, images or music is here. The sound of the snow, some of the handling, and how the rider is put together (shapes, springs, boots) come from [Cold Smoke](https://github.com/huiskylabs/cold-smoke), under the MIT licence ([NOTICE.md](NOTICE.md)); its character's model and outfit, its recorded movement and its music are not here.
 

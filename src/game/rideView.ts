@@ -1,7 +1,8 @@
 /**
  * 3D ride: the hill and the land around it, with arcade riding, abilities, tricks,
  * lift rides, replay, tuner, clip recording and sound. The world itself is built in
- * `world/`, the figure in `rider.ts`.
+ * `world/`, the figure in `rider.ts`. Sound inputs follow Cold Smoke’s snapshot
+ * (MIT, Copyright (c) 2026 Huisky, see NOTICE.md).
  */
 
 import type { Hill } from '../hill/loadHill';
@@ -704,7 +705,9 @@ export class RideView {
     this.resizeObserver.observe(this.container);
     this.resize();
     this.root.addEventListener('click', this.onRootClick);
-    this.root.addEventListener('pointerdown', this.onRootPointerDown, { passive: true });
+    this.root.addEventListener('pointerdown', this.onRootGesture, { passive: true });
+    // In a newly opened web view the first touch may grant audio playback only on release.
+    this.root.addEventListener('pointerup', this.onRootGesture, { passive: true, once: true });
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
@@ -1072,7 +1075,7 @@ export class RideView {
     }
   }
 
-  private readonly onRootPointerDown = (): void => {
+  private readonly onRootGesture = (): void => {
     this.audio.resume();
   };
 
@@ -1499,8 +1502,8 @@ export class RideView {
     switch (event.type) {
       case 'land': {
         this.abilities.wing.active = 0;
-        this.felt = { ...this.felt, impact: event.impact, landed: 0 };
-        if (event.airTime > 0.14) this.audio.land(event.impact);
+        this.felt = { ...this.felt, impact: event.impact, flight: event.airTime, landed: 0 };
+        this.audio.land(event.impact, event.airTime);
         if (event.airTime > 0.3) this.thrown.land(event.impact, this.throwing());
         const tricks: string[] = [];
         let points = 0;
@@ -1526,12 +1529,12 @@ export class RideView {
         this.showToast(this.ride.backwards ? 'Riding forwards' : 'Riding switch');
         break;
       case 'push':
-        if (this.ride.gear === 'skis') this.audio.pole(null);
+        if (this.ride.gear === 'skis') this.audio.pole();
         else this.audio.push();
         break;
       case 'pole':
         this.felt = { ...this.felt, pole: event.side, poled: 0 };
-        this.audio.pole(event.side);
+        this.audio.pole();
         this.thrown.pole(event.side, this.throwing());
         break;
       case 'brush':
@@ -1867,7 +1870,7 @@ export class RideView {
       this.updateSpray(step);
       if (was) this.relive(was.felt, moment.felt);
       // In slow motion the snow is heard as if from slower.
-      this.hear(step, moment.tuck > 0.5);
+      this.hear(step);
     } else this.audio.setMotion();
     // Held still, the figure keeps the pose it has come to.
     this.updateSkierTransform(Math.max(step, 1e-5));
@@ -1879,11 +1882,11 @@ export class RideView {
   private relive(was: Felt, now: Felt): void {
     if (now.tree && now.tree !== was.tree) this.audio.trunk(now.tree);
     if (now.landed < was.landed && now.impact > 0) {
-      this.audio.land(now.impact);
+      this.audio.land(now.impact, now.flight);
       this.thrown.land(now.impact, this.throwing());
     }
     if (now.poled < was.poled) {
-      this.audio.pole(now.pole);
+      this.audio.pole();
       this.thrown.pole(now.pole, this.throwing());
     }
     if (now.brushed < was.brushed) {
@@ -2033,7 +2036,7 @@ export class RideView {
         this.toggleLieDown(false);
       }
       this.audio.setBoost(false);
-      this.audio.setMotion({ wind: this.wind });
+      this.audio.setMotion({ weatherWind: this.wind });
       this.recordReplay();
       this.updateSkierTransform(dt);
       this.updateCamera(dt);
@@ -2045,7 +2048,7 @@ export class RideView {
       this.updateLiftRide(dt);
       this.audio.setBoost(false);
       // Only a bar tows the rider over the snow; the rest is the wind going by.
-      this.audio.setMotion({ speed: this.ride.speed, contact: this.liftSeat?.kind === 'tow', wind: this.wind });
+      this.audio.setMotion({ run: true, speed: this.ride.speed, contact: this.liftSeat?.kind === 'tow', weatherWind: this.wind });
       this.updateSkierTransform(dt);
       this.updateCamera(dt);
       this.updateHud(dt);
@@ -2104,7 +2107,7 @@ export class RideView {
     this.lean += (ride.edge * (flying ? 1 : clamp(ride.speed / 14, 0, 1)) - this.lean) * ease(flying ? 18 : 9, dt);
 
     this.easeTime(dt, extras.wing || extras.suit);
-    this.hear(dt, tucking);
+    this.hear(dt);
     this.recordReplay();
     this.updateSkierTransform(dt);
     this.updateSpray(dt);
@@ -2236,7 +2239,7 @@ export class RideView {
   }
 
   /** Tells the sound what the snow, the turn and the trees are doing. */
-  private hear(dt: number, tuck: boolean): void {
+  private hear(dt: number): void {
     const { ride } = this;
     const turn = Math.atan2(Math.sin(this.headingWas - ride.heading), Math.cos(this.headingWas - ride.heading));
     this.headingWas = ride.heading;
@@ -2261,18 +2264,20 @@ export class RideView {
     const contact = ride.grounded && !ride.rail && !this.replayMoment?.onRail && (!seat || seat.kind === 'tow');
     const lateral = contact ? clamp(this.lateral, -2, 2) : 0;
     this.audio.setMotion({
-      speed: ride.speed,
-      airSpeed: Math.hypot(ride.vx - this.breeze.x, ride.vy, ride.vz - this.breeze.z),
+      run: true,
+      speed: Math.hypot(ride.vx, ride.vy, ride.vz),
+      wind: Math.hypot(ride.vx - this.breeze.x, ride.vy, ride.vz - this.breeze.z),
       contact,
-      lateral,
+      lat: lateral,
       skid: contact ? Math.max(ride.sideSlip, ride.plough * 0.6, ride.down > 0 ? 0.8 : 0) : 0,
       load: contact ? Math.hypot(ride.load, lateral) : 0,
       powder: 1 - this.surface.groomed,
-      firm: this.surface.firm,
-      tuck: tuck ? 1 : 0,
+      tuck: this.tuckAmount,
+      lean: this.lean,
       edge: ride.bite * (0.8 + 0.15 * ride.deep),
       forest: this.forest,
-      wind: this.wind,
+      weatherWind: this.wind,
+      ts: this.replayMode ? this.replayRate : this.pace,
     });
   }
 

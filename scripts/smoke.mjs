@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkSnowSound } from './snow-sound.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
@@ -364,8 +365,8 @@ async function main() {
     await page.keyboard.down('KeyD');
     await page.waitForTimeout(500);
     const scrape = await page.evaluate(() => {
-      const { edge, edgePan, glide } = window.hartRide.audio.snow.h;
-      return { edge: edge.param.value, pan: edgePan.param.value, glide: glide.param.value };
+      const { edge, edgePan, glide } = window.hartRide.audio.snow.rig;
+      return { edge: edge.value, pan: edgePan.value, glide: glide.value };
     });
     check(scrape.edge > scrape.glide && scrape.pan < 0, 'a right turn brings the outside edge up over the glide without braking');
     await page.keyboard.up('KeyD');
@@ -408,12 +409,13 @@ async function main() {
     const timerPaused = await page.locator('.hud-timer-value').textContent();
     await page.waitForTimeout(450);
     check((await page.locator('.hud-timer-value').textContent()) === timerPaused, 'pause freezes the ride timer');
-    const soundLevel = () => page.evaluate(() => window.hartRide.audio.master.gain.value);
+    const soundLevel = () => page.evaluate(() => window.hartRide.audio.snow.rig.level.value);
     check(await soundLevel() < 0.001, 'pause fades the ride to silence');
     await page.keyboard.press('KeyU');
     await page.keyboard.press('KeyU');
     await page.waitForTimeout(100);
     check(await soundLevel() < 0.001, 'unmuting during pause stays silent');
+    await checkSnowSound(page, check);
     await page.locator('.ride-pause [data-action="pause"]').click();
     await page.waitForTimeout(150);
     check(await page.locator('.ride-pause').isHidden(), 'resume closes the pause panel');

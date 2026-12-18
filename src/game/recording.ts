@@ -11,6 +11,8 @@ export interface Felt {
   airTime: number;
   airLeft: number;
   impact: number;
+  /** Duration of the last flight, for the landing sound in replay. */
+  flight?: number;
   landed: number;
   pole: number;
   poled: number;
