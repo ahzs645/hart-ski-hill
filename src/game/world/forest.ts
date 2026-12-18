@@ -78,8 +78,8 @@ interface Stand {
 export class Forest {
   readonly group = new THREE.Group();
   private readonly stands: Stand[] = [];
-  private readonly nearM: number;
-  private readonly farM: number;
+  private nearM: number;
+  private farM: number;
   /** The rider as the camera sees them; zero when nothing should dissolve. */
   private readonly rider = { value: new THREE.Vector3() };
   private lastX = Infinity;
@@ -89,7 +89,7 @@ export class Forest {
   /** Kinds still to bring up to date since the rider last moved far enough, one a frame. */
   private pending: Stand[] = [];
 
-  constructor(trees: HillTree[], land: Land, reach: { nearM: number; farM: number }) {
+  constructor(trees: HillTree[], land: Land, reach: { nearM: number; farM: number }, maxFarM = reach.farM) {
     this.group.name = 'forest';
     this.nearM = reach.nearM;
     this.farM = reach.farM;
@@ -101,7 +101,7 @@ export class Forest {
       list.push({ tree, roll });
       byKind.set(kind, list);
     });
-    // The most trees that can be in reach at once, from a count of each cell: thinning follows from it.
+    // Plan thinning once for the widest view, so a quality change never rebuilds the tree index.
     const counts = new Map<number, number>();
     for (const tree of trees) {
       const key = cellKey(Math.floor(tree.x / CELL_M), Math.floor(tree.z / CELL_M));
@@ -109,13 +109,13 @@ export class Forest {
     }
     let densest = 0;
     if (trees.length > FAR_MOST) {
-      const cells = Math.ceil(this.farM / CELL_M);
+      const cells = Math.ceil(maxFarM / CELL_M);
       for (const key of counts.keys()) {
         const cx = Math.floor(key / 65536) - 32768;
         const cz = (key % 65536) - 32768;
         let sum = 0;
         for (let i = -cells; i <= cells; i++) {
-          for (let j = -cells; j <= cells; j++) if ((i * i + j * j) * CELL_M * CELL_M <= this.farM * this.farM) sum += counts.get(cellKey(cx + i, cz + j)) ?? 0;
+          for (let j = -cells; j <= cells; j++) if ((i * i + j * j) * CELL_M * CELL_M <= maxFarM * maxFarM) sum += counts.get(cellKey(cx + i, cz + j)) ?? 0;
         }
         densest = Math.max(densest, sum);
       }
@@ -181,6 +181,14 @@ export class Forest {
       stand.near.castShadow = true;
       this.stands.push(stand);
     }
+  }
+
+  /** Reuse the meshes. Even a stationary rider needs a refresh after a change of reach. */
+  setReach({ nearM, farM }: { nearM: number; farM: number }): void {
+    if (nearM === this.nearM && farM === this.farM) return;
+    this.nearM = nearM;
+    this.farM = farM;
+    this.lastX = Infinity;
   }
 
   /** Keeps the rider at `target` in sight of the camera. */

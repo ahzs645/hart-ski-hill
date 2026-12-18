@@ -52,6 +52,7 @@ export class PostPipeline {
   private readonly upMaterial: THREE.ShaderMaterial;
   private readonly finalMaterial: THREE.ShaderMaterial;
   contactShading: boolean;
+  reduceEffects = false;
   private readonly atmosphere: Atmosphere;
 
   constructor(renderer: THREE.WebGLRenderer, quality: PostQuality, atmosphere = new Atmosphere()) {
@@ -188,6 +189,7 @@ export class PostPipeline {
         tGlow: { value: this.glow[0].texture },
         uShade: { value: 1 },
         uRays: { value: 0 },
+        uGlow: { value: 0.09 },
         uSunView: { value: this.sunView },
         uUpView: { value: new THREE.Vector3() },
         uHaze: { value: atmosphere.haze },
@@ -197,7 +199,7 @@ export class PostPipeline {
       /* glsl */ `
       varying vec2 vUv;
       uniform sampler2D tScene, tShade, tRays, tGlow;
-      uniform float uShade, uRays, uHazeM;
+      uniform float uShade, uRays, uGlow, uHazeM;
       uniform vec3 uSunView, uUpView, uHaze, uHorizon;
       ${DEPTH}
       void main() {
@@ -219,7 +221,7 @@ export class PostPipeline {
         // The rays are lit air, so what stands close has little of them in front of it: the rider keeps their colours.
         float air = mix(1.0, 0.1 + 0.9 * (1.0 - exp(-far / 90.0)), solid);
         c += texture2D(tRays, vUv).rgb * vec3(1.0, 0.78, 0.56) * uRays * air;
-        c += texture2D(tGlow, vUv).rgb * 0.09;
+        c += texture2D(tGlow, vUv).rgb * uGlow;
         gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -243,9 +245,7 @@ export class PostPipeline {
     this.quadScene.add(this.quad);
   }
 
-  setSize(width: number, height: number, pixelRatio: number): void {
-    const w = Math.max(2, Math.round(width * pixelRatio));
-    const h = Math.max(2, Math.round(height * pixelRatio));
+  setSize(w: number, h: number): void {
     const at = (d: number): [number, number] => [Math.max(1, Math.ceil(w / d)), Math.max(1, Math.ceil(h / d))];
     this.scene.setSize(w, h);
     this.shade.setSize(...at(2));
@@ -284,7 +284,7 @@ export class PostPipeline {
     this.finalMaterial.uniforms.uUpView.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
     this.sunScreen.copy(camera.position).addScaledVector(sunDir, 1000).project(camera);
     // No rays from a sun behind cloud or under the horizon.
-    const ahead = THREE.MathUtils.smoothstep(-this.sunView.z, 0.35, 0.8) * this.atmosphere.uniforms.uSunShow.value;
+    const ahead = this.reduceEffects ? 0 : THREE.MathUtils.smoothstep(-this.sunView.z, 0.35, 0.8) * this.atmosphere.uniforms.uSunShow.value;
     if (ahead > 0) {
       this.raysMaterial.uniforms.uSun.value.set(this.sunScreen.x * 0.5 + 0.5, this.sunScreen.y * 0.5 + 0.5);
       this.draw(this.raysMaterial, this.rays);
@@ -300,6 +300,16 @@ export class PostPipeline {
       }
     }
 
+    if (!this.reduceEffects) this.drawGlow();
+    this.finalMaterial.uniforms.uGlow.value = this.reduceEffects ? 0 : 0.09;
+    this.finalMaterial.uniforms.uShade.value = this.contactShading ? 1 : 0;
+    this.finalMaterial.uniforms.uRays.value = ahead * 0.34;
+    this.draw(this.finalMaterial, null);
+    renderer.autoClear = autoClear;
+    renderer.shadowMap.autoUpdate = autoShadow;
+  }
+
+  private drawGlow(): void {
     const down = this.downMaterial.uniforms;
     let from = this.scene;
     this.glow.forEach((target, i) => {
@@ -315,12 +325,6 @@ export class PostPipeline {
       up.uPixel.value.set(0.5 / this.glow[i].width, 0.5 / this.glow[i].height);
       this.draw(this.upMaterial, this.glow[i - 1]);
     }
-
-    this.finalMaterial.uniforms.uShade.value = this.contactShading ? 1 : 0;
-    this.finalMaterial.uniforms.uRays.value = ahead * 0.34;
-    this.draw(this.finalMaterial, null);
-    renderer.autoClear = autoClear;
-    renderer.shadowMap.autoUpdate = autoShadow;
   }
 
   dispose(): void {

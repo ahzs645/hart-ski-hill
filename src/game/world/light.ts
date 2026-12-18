@@ -34,7 +34,6 @@ const SHADOW_REACH_M = 130;
 export class RideLight {
   readonly sun: THREE.DirectionalLight;
   private readonly sky: THREE.HemisphereLight;
-  private readonly texelM: number;
   /** Towards the sun; the ride's own unless an `Atmosphere` is given. */
   private readonly sunDir: THREE.Vector3;
 
@@ -52,14 +51,20 @@ export class RideLight {
     box.far = 900;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.12;
-    this.texelM = (SHADOW_REACH_M * 2) / shadowMapSize;
     this.sun = sun;
     scene.add(sun, sun.target);
   }
 
+  setShadowSize(size: number): void {
+    const shadow = this.sun.shadow;
+    if (shadow.mapSize.x === size) return;
+    shadow.mapSize.set(size, size);
+    shadow.map?.setSize(size, size);
+  }
+
   /** Keeps the shadow box on the rider, in whole texels so edges do not crawl. */
   follow(x: number, y: number, z: number): void {
-    const step = this.texelM * 8;
+    const step = (SHADOW_REACH_M * 2 * 8) / this.sun.shadow.mapSize.x;
     const target = this.sun.target.position;
     target.set(Math.round(x / step) * step, Math.round(y / step) * step, Math.round(z / step) * step);
     this.sun.position.copy(target).addScaledVector(this.sunDir, 450);

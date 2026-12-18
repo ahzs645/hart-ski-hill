@@ -18,6 +18,7 @@ import { PhotoBar, pictureOf, saveFile } from './photoBar';
 import { PhotoCamera } from './photoCamera';
 import { besideTheRun, Recording, type Felt, type Moment } from './recording';
 import { ReplayBar, REPLAY_RATES } from './replayBar';
+import { mobilePixelRatio, RideQuality } from './rideQuality';
 import type { Gear } from './rider';
 import { escapeHtml, formatGap, formatTimer } from './rideText';
 import { browserTimes, placeDown, RunClock, type TimeStore } from './runTimes';
@@ -99,6 +100,8 @@ export interface RideCallbacks {
 }
 
 export interface RideViewOptions {
+  /** Native hosts know they are on a phone even when a mouse or trackpad is connected. */
+  mobile?: boolean;
   /** Addresses of music tracks. Without any there is only the sound of the snow. */
   music?: readonly string[];
   /** What draws the ride. Without one it is the ride's own picture, in three.js (`world/rideStage.ts`). */
@@ -251,10 +254,8 @@ export class RideView {
   /** Width over height of the picture. */
   private aspect = 1;
   private lastTrack: { x: number; z: number; heading: number } | null = null;
-  private readonly lowPower = window.matchMedia('(pointer: coarse)').matches;
+  private readonly quality: RideQuality;
   private pixelRatio = 1;
-  private slowFrames = 0;
-  private frameCount = 0;
   private minimapStill: HTMLCanvasElement | null = null;
   private readonly ground: RideGround;
   private readonly shapes: SnowShape[];
@@ -393,6 +394,7 @@ export class RideView {
   };
 
   constructor(container: HTMLElement, hill: Hill, callbacks: RideCallbacks, options: RideViewOptions = {}) {
+    this.quality = new RideQuality(options.mobile ?? window.matchMedia('(pointer: coarse)').matches);
     this.audio = new RideAudio(options.music);
     this.container = container;
     this.hill = hill;
@@ -658,7 +660,7 @@ export class RideView {
       canvas: this.canvas,
       hill,
       world,
-      lowPower: this.lowPower,
+      lowPower: this.quality.mobile,
       conditions: options.conditions ?? RIDE_CONDITIONS,
     });
     this.conditions = options.conditions ?? RIDE_CONDITIONS;
@@ -687,7 +689,7 @@ export class RideView {
       this.schoolDone = false;
     }
 
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.5 : 2);
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     this.bindUi();
     this.controls = new RideControls(this.root, {
       onJumpDown: () => this.jumpDown(),
@@ -784,6 +786,7 @@ export class RideView {
   }
 
   setActive(active: boolean): void {
+    this.quality.reset();
     this.active = active;
     this.audio.setPaused(!active || this.paused);
     if (active) {
@@ -1301,7 +1304,7 @@ export class RideView {
   /** Saves what the camera sees, as large as the picture can be drawn. */
   private async takePicture(): Promise<void> {
     const { width, height } = this.container.getBoundingClientRect();
-    const fine = Math.max(this.pixelRatio, Math.min(this.lowPower ? 2 : 4, PICTURE_WIDE_PX / Math.max(1, width)));
+    const fine = Math.max(this.pixelRatio, Math.min(this.quality.mobile ? 2 : 4, PICTURE_WIDE_PX / Math.max(1, width)));
     this.stage.resize(Math.round(width), Math.round(height), fine);
     this.drawPhoto();
     const { canvas } = this.stage;
@@ -1957,12 +1960,15 @@ export class RideView {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     if (this.stage.waiting) {
+      this.quality.reset();
       // Send the view even before the worker has answered. Never spend a run,
       // replay time or controls behind the loading screen.
       this.draw();
       this.rafId = requestAnimationFrame(this.tick);
       return;
     }
+    // Resizing clears the canvas. Do it before drawing so a change never presents a blank frame.
+    this.watchFrameRate(now);
     this.picksUp = Math.min(1, this.picksUp + (dt * (1 - PICK_UP.from)) / PICK_UP.seconds);
     if (this.photo) {
       this.movePhoto(dt);
@@ -1978,7 +1984,6 @@ export class RideView {
       this.nextControls = now + 100;
       this.publishControls();
     }
-    this.watchFrameRate(now);
     this.rafId = requestAnimationFrame(this.tick);
   };
 
@@ -1996,20 +2001,16 @@ export class RideView {
     });
   }
 
-  private frameStart = 0;
-
-  /** Gives up sharpness, then contact shading, when two seconds in a row run slow. */
   private watchFrameRate(now: number): void {
-    this.frameCount += 1;
-    if (this.frameCount === 1) this.frameStart = now;
-    const span = now - this.frameStart;
-    if (span < 1000) return;
-    const mean = span / Math.max(1, this.frameCount - 1);
-    this.frameCount = 0;
-    this.slowFrames = mean > 22 && document.visibilityState === 'visible' ? this.slowFrames + 1 : 0;
-    if (this.slowFrames < 2) return;
-    this.slowFrames = 0;
-    if (this.pixelRatio > 1) {
+    // A worker draws on its own clock. Only sample frames that actually draw our canvas.
+    if (this.paused || this.photo || this.clipRecording || this.stage.canvas !== this.canvas || document.visibilityState !== 'visible') {
+      this.quality.reset();
+      return;
+    }
+    if (!this.quality.sample(now)) return;
+    if (this.quality.detail) {
+      this.resize();
+    } else if (this.pixelRatio > 1) {
       this.pixelRatio = Math.max(1, this.pixelRatio - 0.35);
       this.resize();
     } else {
@@ -2676,12 +2677,15 @@ export class RideView {
   }
 
   private resize(): void {
+    this.quality.reset();
     const rect = this.container.getBoundingClientRect();
     const width = Math.max(1, Math.round(rect.width));
     const height = Math.max(1, Math.round(rect.height));
     if (width <= 1 || height <= 1) return;
     this.aspect = width / height;
-    this.stage.resize(width, height, this.pixelRatio);
+    const detail = this.quality.detail;
+    if (detail) this.pixelRatio = mobilePixelRatio(detail, width, height, window.devicePixelRatio || 1);
+    this.stage.resize(width, height, this.pixelRatio, detail);
     this.photoMoved = true;
     if (!this.running && this.active) this.draw();
   }

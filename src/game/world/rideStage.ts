@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { ROUTE_COLOR } from '../../map/mapRenderer';
 import { Rider, type Gear } from '../rider';
+import { MOBILE_FARTHEST_M, MOBILE_START, type RideDetail } from '../rideQuality';
 import {
   RIDE_LENS,
   type Point3,
@@ -91,7 +92,7 @@ export class RideStage implements RideRenderer {
     this.stars.set(conditions);
     this.bakedSun.copy(this.atmosphere.sunDir);
     this.post = new PostPipeline(this.renderer, { contactShading: !lowPower, samples: lowPower ? 2 : 4 }, this.atmosphere);
-    this.light = new RideLight(this.scene, lowPower ? 2048 : 4096, this.atmosphere);
+    this.light = new RideLight(this.scene, lowPower ? MOBILE_START.shadowSize : 4096, this.atmosphere);
     this.light.apply(this.atmosphere);
     this.sky = createSky(14000, this.atmosphere);
     this.tracks = lowPower ? new SnowTracks(512, 0.08) : new SnowTracks(1024, 0.045);
@@ -118,7 +119,9 @@ export class RideStage implements RideRenderer {
       this.rider.group,
       this.spray.points,
     );
-    this.forest = new Forest(world.trees, hill.land, { nearM: lowPower ? 70 : 130, farM: lowPower ? 900 : 2600 });
+    this.forest = lowPower
+      ? new Forest(world.trees, hill.land, MOBILE_START, MOBILE_FARTHEST_M)
+      : new Forest(world.trees, hill.land, { nearM: 130, farM: 2600 });
     this.scene.add(this.forest.group, this.precipitation.group);
     this.applyConditions();
   }
@@ -231,12 +234,21 @@ export class RideStage implements RideRenderer {
     this.post.render(this.scene, this.camera);
   }
 
-  resize(width: number, height: number, pixelRatio: number): void {
-    this.renderer.setPixelRatio(pixelRatio);
-    this.renderer.setSize(width, height, false);
+  resize(width: number, height: number, pixelRatio: number, detail?: RideDetail): void {
+    if (detail) {
+      this.forest.setReach(detail);
+      this.light.setShadowSize(detail.shadowSize);
+      this.post.contactShading = detail.contactShading;
+      this.post.reduceEffects = detail.reduceEffects;
+      this.lightened = detail.reduceEffects;
+    }
+    // Setting the ratio then the size separately would allocate the canvas twice.
+    if (this.renderer.getPixelRatio() !== pixelRatio || this.canvas.width !== Math.floor(width * pixelRatio) || this.canvas.height !== Math.floor(height * pixelRatio)) {
+      this.renderer.setDrawingBufferSize(width, height, pixelRatio);
+    }
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.post.setSize(width, height, pixelRatio);
+    this.post.setSize(this.canvas.width, this.canvas.height);
     this.spray.setViewport(height * pixelRatio, this.camera.fov);
     this.ropeLeast.value = (ROPE_PX * Math.tan((this.camera.fov * Math.PI) / 360)) / (height * pixelRatio);
     this.stars.setPixel(Math.max(1, (height * pixelRatio) / 1080));

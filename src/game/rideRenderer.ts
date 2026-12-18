@@ -9,6 +9,7 @@
 import type { Hill } from '../hill/loadHill';
 import type { HillTree } from '../terrain/surroundings';
 import type { Gear } from './rider';
+import type { RideDetail } from './rideQuality';
 import type { Rail } from './riding';
 import type { RunField, RunFields } from './world/runField';
 import type { LiftLine } from './world/lifts/liftLine';
@@ -202,7 +203,7 @@ export interface RideRendererSetup {
   canvas: HTMLCanvasElement;
   hill: Hill;
   world: RideWorld;
-  /** A phone or tablet: smaller shadows and textures, and a shorter reach. */
+  /** Start with mobile texture sizes. Live detail follows the actual frame rate. */
   lowPower: boolean;
   /** The light and weather to start under (`RIDE_CONDITIONS` when the host gives none). */
   conditions: RideConditions;
@@ -230,7 +231,8 @@ export interface RideRenderer {
   stepSnow(dt: number, sight?: Sight, wind?: { x: number; z: number }): void;
   clearSnow(): void;
   draw(view: RideViewpoint): void;
-  resize(width: number, height: number, pixelRatio: number): void;
+  /** Change the drawing buffers and optional mobile detail together, before the next draw. */
+  resize(width: number, height: number, pixelRatio: number, detail?: RideDetail): void;
   /** Gives up some finish for speed when frames run slow. False when there is no more to give. */
   lighten(): boolean;
   /** Draws under other light and weather from the next picture, without starting anything again. */
