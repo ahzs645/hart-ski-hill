@@ -19,6 +19,7 @@ const STATES: Record<string, Partial<RiderPose>> = {
   planting: { pole: 1, poled: 0.1 }, reaching: { push: 0.05, speed: 2 }, pushing: { push: 0.4, speed: 2 }, rail: { onRail: true },
   switch: { backwards: true }, lying: { lying: true, speed: 0 }, down: { fallen: true, down: 1.3 }, rising: { fallen: true, down: 0.2, speed: 1 },
   lift: { onLift: true }, seated: { onLift: true, seat: { kind: 'chair', lift: 0, carrier: 0, bar: 1 } }, wing: { wing: true, grounded: false }, suit: { suit: true, grounded: false },
+  'bank and flare': { ...aloft, wing: true, lean: 1, pitch: 1 }, dive: { ...aloft, wing: true, pitch: -1 },
 };
 const GEARS: Gear[] = ['skis', 'board'];
 const at = (gear: Gear, state: Partial<RiderPose>): Pose => new Motion().step(gear, { ...ride, ...state }, 0);

@@ -57,6 +57,7 @@ export interface Pose {
   /** Sat in a chair or a cabin, the gear hanging. */
   sit: number;
   wing: number;
+  pitch: number;
   suit: number;
   lie: number;
   fall: number;
@@ -66,7 +67,7 @@ export interface Pose {
 
 export const STILL: Pose = {
   lean: 0, bite: 0, deep: 0, skid: 0, plough: 0, tuck: 0, crouch: 0.05, load: 0, reach: 0, air: 0, grab: 0, twirl: 0, look: 0, switched: 0,
-  rail: 0, push: 0, stroke: 0, plant: 0, ease: 0, breath: 0, shift: 0, lift: 0, sit: 0, wing: 0, suit: 0, lie: 0, fall: 0, rise: 0,
+  rail: 0, push: 0, stroke: 0, plant: 0, ease: 0, breath: 0, shift: 0, lift: 0, sit: 0, wing: 0, pitch: 0, suit: 0, lie: 0, fall: 0, rise: 0,
 };
 
 type Turn = [yaw: number, pitch: number, roll: number];
@@ -395,10 +396,12 @@ function hanging(s: Stance, gear: Gear, p: Pose): Stance {
   const across = gear === 'board' ? -0.9 : 0;
   const pelvis = vec(-0.1 * p.lean, 0.99, gear === 'board' ? 0.02 : -0.1);
   const hips: Turn = [across, -0.1, 0.14 * p.lean];
-  const chest: Turn = [turn, 0.02, 0.1 * p.lean];
+  const chest: Turn = [turn, 0.02 - 0.14 * p.pitch, 0.1 * p.lean];
   const { shoulders } = trunkOf({ pelvis, hips, chest });
-  const hands = SIDES.map((k, i) =>
-    shoulders[i].clone().add(vec(k * 0.1, 0.4 - 0.2 * Math.max(0, -k * p.lean), 0.14).applyQuaternion(turned(turn * 0.5, 0, 0))));
+  const hands = SIDES.map((k, i) => {
+    const pull = clamp(0.72 * p.pitch + 0.54 * Math.max(0, -k * p.lean), -0.25, 1);
+    return shoulders[i].clone().add(vec(k * 0.1, 0.4 - 0.42 * pull, 0.14).applyQuaternion(turned(turn * 0.5, 0, 0)));
+  });
   return {
     ...s, pelvis, hips, chest, hands,
     head: [clamp(p.look - 0.3 * p.lean, turn - 1.3, turn + 1.3), 0.18, 0.1 * p.lean],

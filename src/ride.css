@@ -1145,6 +1145,16 @@
   transform: translate(-50%, 0) scale(1);
 }
 
+/* Keep the flight hint clear of the canopy and its lines. */
+.ride-toast.is-flight {
+  top: max(72px, 13%);
+}
+
+.is-touch .ride-toast.is-flight {
+  top: auto;
+  bottom: calc(11% + env(safe-area-inset-bottom));
+}
+
 /* ---- responsive ---- */
 
 @media (max-width: 640px) {
@@ -1522,8 +1532,10 @@
     left: var(--inset-x);
   }
 
-  .is-touch .ride-school {
+  .is-touch .ride-school,
+  .is-touch .ride-toast.is-flight {
     top: 160px;
+    bottom: auto;
   }
 
   .is-touch .hud-lift-btn {

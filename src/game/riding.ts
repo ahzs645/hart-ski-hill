@@ -63,6 +63,15 @@ export interface RideTuning {
 
 export type FallCause = 'tree' | 'edge' | 'landing' | 'impact';
 
+/** Contact with the trunk, measured before the rider slows or bounces away. */
+export interface TreeHit {
+  /** Speed into the bark, m/s. */
+  impact: number;
+  /** -1 left, 0 head on, 1 right. */
+  side: number;
+  bare: boolean;
+}
+
 export type RideEvent =
   | { type: 'takeoff' }
   /** `impact`: how fast the rider met the snow, m/s across it. */
@@ -70,13 +79,13 @@ export type RideEvent =
   /** A pole touched at the change of edge on skis: the side of the turn it starts, -1 left, 1 right. */
   | { type: 'pole'; side: -1 | 1 }
   /** In among a tree's branches, on the side they are. */
-  | { type: 'brush'; side: -1 | 1; hard: number }
+  | { type: 'brush'; side: number; hard: number }
   | { type: 'rail' }
   | { type: 'rail-end'; metres: number }
   | { type: 'pivot' }
   | { type: 'push' }
-  | { type: 'bump'; cause: FallCause }
-  | { type: 'fall'; cause: FallCause }
+  | { type: 'bump'; cause: FallCause; tree?: TreeHit }
+  | { type: 'fall'; cause: FallCause; tree?: TreeHit }
   | { type: 'up' };
 
 const G = 9.81;
@@ -89,7 +98,7 @@ const DOWN_S = 1.5;
 /** How long the edges take to bite after the body has gone over, seconds: on hard snow, in deep powder. Letting go takes half. */
 const BITE_S = [0.06, 0.24] as const;
 /** How far past its trunk a tree's branches reach the rider. */
-const BOUGHS_M = 0.9;
+export const BOUGHS_M = 0.9;
 /** Seconds to straighten the legs. Begin just ahead of the lip. */
 const LEG_DRIVE_S = 0.14;
 const LIP_S = LEG_DRIVE_S + 0.02;
@@ -150,6 +159,9 @@ export class Riding {
   grounded = true;
   /** Edge in use: -1 left, 0 flat, 1 right. */
   edge = 0;
+  /** Flight controls, -1 diving to 1 flaring. In flight edge is the bank. */
+  pitch = 0;
+  private opening = 0;
   /** The edge in the snow, which follows `edge`: at once on hard snow, late in powder. What turns the rider. */
   bite = 0;
   /** How far the edges are being driven over inside a turn, 0 to 1: a deeper, tighter arc. */
@@ -240,6 +252,7 @@ export class Riding {
     this.y = this.ground.heightAt(x, z);
     this.vx = this.vz = this.vy = 0;
     this.grounded = true;
+    this.pitch = this.opening = 0;
     this.edge = this.slide = this.plough = this.spin = this.pivot = this.push = this.gap = this.down = 0;
     this.bite = this.deep = this.turnHeld = this.brushWait = this.turnSide = 0;
     this.load = 1;
@@ -300,6 +313,16 @@ export class Riding {
     this.vy = up * (1 + 0.3 * pressed) + (climb > 0 ? climb : climb * 0.4);
     if (!offRail) this.leaveSnow();
     this.y += 0.05;
+  }
+
+  /** A running launch from the snow. Opening in free fall has to work with the speed already there. */
+  launchWing(): void {
+    if (this.down > 0 || (!this.grounded && !this.rail)) return;
+    this.jump(4.6);
+    if (this.speed < 9) {
+      this.vx = Math.sin(this.heading) * 9;
+      this.vz = Math.cos(this.heading) * 9;
+    }
   }
 
   /** Whether the snow is about to fall away ahead: the moment to let a held jump go. */
@@ -523,27 +546,34 @@ export class Riding {
   private hitTree(dt: number): void {
     const tree = this.ground.treeAt(this.pos.x, this.pos.z, BOUGHS_M);
     if (!tree) return;
+    if (!this.grounded && this.y > this.ground.heightAt(tree.x, tree.z) + tree.heightM) return;
     const dx = this.pos.x - tree.x;
     const dz = this.pos.z - tree.z;
     const d = Math.max(1e-3, Math.hypot(dx, dz));
+    const right = dx * Math.cos(this.heading) - dz * Math.sin(this.heading);
     if (d >= tree.reach) {
       // In among the branches: they drag, more the deeper in.
       const hard = 1 - (d - tree.reach) / BOUGHS_M;
       const v = this.speed;
       if (v < 2) return;
       this.speed = v - Math.min(v, 2.4 * hard * dt);
-      if (this.brushWait > 0) return;
+      if (this.brushWait > 0 || this.bumpWait > 0) return;
       this.brushWait = 0.4;
-      const right = -dx * -Math.cos(this.heading) - dz * Math.sin(this.heading);
-      this.events.push({ type: 'brush', side: right >= 0 ? 1 : -1, hard });
+      // The first touch is always light. Estimate how deep this pass will go before
+      // the next sound, so a glancing brush and a jacket full of needles differ.
+      const t = clamp(-(dx * this.vx + dz * this.vz) / (v * v), 0, 0.15);
+      const near = Math.hypot(dx + this.vx * t, dz + this.vz * t);
+      const depth = clamp(1 - (near - tree.reach) / BOUGHS_M, 0, 1);
+      const side = clamp(right / Math.max(tree.reach, 0.01), -1, 1);
+      this.events.push({ type: 'brush', side, hard: tree.bare ? depth * 0.35 : depth });
       return;
     }
     this.pos = { x: tree.x + (dx / d) * (tree.reach + 0.05), z: tree.z + (dz / d) * (tree.reach + 0.05) };
-    this.y = this.ground.heightAt(this.pos.x, this.pos.z);
+    if (this.grounded) this.y = this.ground.heightAt(this.pos.x, this.pos.z);
     const into = -(this.vx * dx + this.vz * dz) / d;
     if (into <= 0.5 || this.bumpWait > 0) {
       // Stopped against it: shuffle round on the side the slope goes, not be held there by the hill.
-      if (this.speed < 1.5) {
+      if (this.grounded && this.speed < 1.5) {
         const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
         const way = (dz * slopeX - dx * slopeZ) / d > 0 ? 1 : -1;
         this.vx += (-dz / d) * way * 3 * dt;
@@ -552,54 +582,80 @@ export class Riding {
       return;
     }
     this.bumpWait = 0.7;
+    const hit: TreeHit = { impact: into, side: clamp(right / d, -1, 1), bare: tree.bare };
     this.vx = this.vx * 0.35 + (dx / d) * 1.2;
     this.vz = this.vz * 0.35 + (dz / d) * 1.2;
-    if (into > 6 && this.tuning.falls) this.fall('tree');
-    else this.events.push({ type: 'bump', cause: 'tree' });
+    if (this.grounded && into > 6 && this.tuning.falls) this.fall('tree', hit);
+    else this.events.push({ type: 'bump', cause: 'tree', tree: hit });
   }
 
   // ---- in the air ----
+
+  /** Lift turns the velocity towards level. Banking diverts part of it into the turn.
+   * The wing carries at lower speeds than the suit, but has much more drag. */
+  private glide(dt: number, input: RideInput, wing: boolean): void {
+    this.opening += (1 - this.opening) * ease(wing ? 7 : 10, dt);
+    this.pitch += ((input.brake ? 1 : input.tuck ? -1 : 0) - this.pitch) * ease(6, dt);
+    this.edge += (input.steer - this.edge) * ease(wing ? 5 : 7, dt);
+
+    const horizontal = this.speed;
+    const speed = Math.hypot(horizontal, this.vy);
+    if (speed < 0.01) return;
+    const bank = this.edge * (wing ? 0.86 : 1.04);
+    const flare = Math.max(0, this.pitch);
+    const dive = Math.max(0, -this.pitch);
+    const pressure = speed * speed / (speed * speed + (wing ? 36 : 225));
+    const control = flare * clamp((horizontal - 5) / 7, 0, 1) - dive;
+    const lift = G * this.opening * pressure * clamp(1.06 + 0.62 * control - 0.075 * this.vy, 0, 2.6);
+    const turn = -lift * Math.sin(bank) / Math.max(6, horizontal) * this.tuning.turnScale * dt;
+    const c = Math.cos(turn);
+    const s = Math.sin(turn);
+    [this.vx, this.vz] = [this.vx * c + this.vz * s, this.vz * c - this.vx * s];
+    this.heading += turn;
+
+    // Rotate rather than adding an upward impulse. Flaring spends speed, and
+    // holding it until the wing slows leaves too little pressure to keep climbing.
+    const angle = lift * Math.cos(bank) * dt / speed;
+    const drag = (wing ? 0.008 : 0.003) * (1 + 1.6 * flare - 0.45 * dive + 0.45 * bank * bank);
+    const retained = Math.exp(-drag * this.tuning.dragScale * speed * dt);
+    this.speed = clamp((horizontal * Math.cos(angle) - this.vy * Math.sin(angle)) * retained, 0, MAX_SPEED);
+    this.vy = (this.vy * Math.cos(angle) + horizontal * Math.sin(angle)) * retained;
+  }
 
   private inAir(dt: number, input: RideInput, extras: RideExtras): void {
     const spec = GEAR[this.gear];
     this.airTime += dt;
     const flying = extras.wing || extras.suit;
-    const v = this.speed;
     if (flying) {
-      // A wing or suit steers the flight itself.
-      const bend = -input.steer * 1.3 * clamp(v / 8, 0.3, 1) * this.tuning.turnScale * dt;
-      const c = Math.cos(bend);
-      const s = Math.sin(bend);
-      [this.vx, this.vz] = [this.vx * c + this.vz * s, this.vz * c - this.vx * s];
-      this.heading += bend;
-      this.edge = toward(this.edge, input.steer, spec.edgeRate * dt);
+      this.glide(dt, input, extras.wing);
       this.spinRate *= 1 - ease(8, dt);
     } else {
+      this.pitch = this.opening = 0;
+      const v = this.speed;
+      this.speed = clamp(v - 0.003 * v * v * dt, 0, MAX_SPEED);
       this.edge = toward(this.edge, 0, spec.edgeRate * dt);
       this.spinRate += (-input.steer * spec.spin - this.spinRate) * ease(input.steer ? 7 : 9, dt);
     }
     this.spin += this.spinRate * dt;
-    if (Math.abs(input.steer) < 0.2) {
-      // Hands off: the rider finishes, or takes back, what is left of the turn.
+    if (flying || Math.abs(input.steer) < 0.2) {
+      // The lines also straighten a partial spin, even while steering the wing.
       this.spin = toward(this.spin, Math.round(this.spin / Math.PI) * Math.PI, 3.6 * dt);
     }
     this.grabbing = input.grab;
     if (input.grab) this.grabTime += dt;
 
-    const drag = extras.suit ? 0.0012 : 0.003;
-    this.speed = clamp(v - drag * v * v * dt + (extras.wing ? 1.8 * dt : 0), 0, MAX_SPEED);
-    this.move(dt, extras.suit ? 1.25 : 1);
-    const fall = extras.wing ? 0.3 : extras.suit ? 0.82 : 1;
-    this.vy -= G * this.tuning.gravityScale * fall * dt;
-    if (extras.wing) this.vy = Math.max(this.vy, -6);
+    this.move(dt, 1);
+    this.vy -= G * this.tuning.gravityScale * dt;
     this.y += this.vy * dt;
 
     if (!flying && this.catchRail()) return;
+    if (flying) this.hitTree(dt);
     const snow = this.ground.heightAt(this.pos.x, this.pos.z);
     if (this.y <= snow) this.land(snow, extras);
   }
 
   private land(snow: number, extras: RideExtras): void {
+    this.pitch = this.opening = 0;
     const { slopeX, slopeZ } = this.ground.slopeAt(this.pos.x, this.pos.z);
     const alongSlope = slopeX * this.vx + slopeZ * this.vz;
     const impact = (alongSlope - this.vy) / Math.hypot(1, slopeX, slopeZ);
@@ -625,7 +681,7 @@ export class Riding {
     // Landing hard costs speed: the gear is driven in, deeper in soft snow.
     const { groomed } = this.ground.surfaceAt(this.pos.x, this.pos.z);
     const driven = 0.16 * Math.max(0, impact - 2.5) ** 1.15 * (1.35 - 0.5 * groomed);
-    this.speed = this.speed * (extras.suit ? 1.03 : 0.98) - Math.min(this.speed * 0.3, driven);
+    this.speed = this.speed * (extras.suit ? 1 : 0.98) - Math.min(this.speed * 0.3, driven);
     this.load = 1 + clamp(impact / 4, 0, 2);
     this.events.push({
       type: 'land',
@@ -702,7 +758,7 @@ export class Riding {
 
   // ---- falls ----
 
-  fall(cause: FallCause): void {
+  fall(cause: FallCause, tree?: TreeHit): void {
     if (this.down > 0) return;
     if (!this.tuning.falls) {
       this.speed *= 0.5;
@@ -717,7 +773,7 @@ export class Riding {
     this.driving = false;
     this.slideWay = 0;
     this.speed *= 0.7;
-    this.events.push({ type: 'fall', cause });
+    this.events.push({ type: 'fall', cause, tree });
   }
 
   private lyingInSnow(dt: number): void {

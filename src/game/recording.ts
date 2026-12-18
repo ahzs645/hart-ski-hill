@@ -4,6 +4,7 @@
  */
 
 import type { LiftSeat, Point3 } from './rideRenderer';
+import type { TreeHit } from './riding';
 
 /** What the body has just felt, and how many seconds ago, for the figure to answer (`RiderPose`). */
 export interface Felt {
@@ -15,6 +16,9 @@ export interface Felt {
   poled: number;
   brush: number;
   brushed: number;
+  brushDepth?: number;
+  /** The same object across frames until the next strike, so slow motion plays it once. */
+  tree?: TreeHit;
 }
 
 /** One moment of a ride: what is recorded, replayed, and put back afterwards. */
@@ -39,6 +43,7 @@ export interface Moment {
   backwards: boolean;
   grabbing: boolean;
   wing: boolean;
+  pitch: number;
   suit: boolean;
   windup: number;
   bite: number;
@@ -130,6 +135,7 @@ export function between(a: Moment, b: Moment, t: number): Moment {
     plough: mix(a.plough, b.plough),
     push: mix(a.push, b.push, 0.5),
     lean: mix(a.lean, b.lean),
+    pitch: mix(a.pitch, b.pitch),
     tuck: mix(a.tuck, b.tuck),
     down: mix(a.down, b.down, 0.5),
     windup: mix(a.windup, b.windup, 0.5),

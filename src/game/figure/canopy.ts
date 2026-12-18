@@ -2,18 +2,14 @@
 
 import * as THREE from 'three';
 import { OUTFIT, rgb, type Cloth } from './palette';
-import { BONE, mix, vec, type Frame, type Joints } from './skeleton';
-
-/** Where the lines come down to, over the neck: the hands of `pose.ts`'s hanging rider. */
-const LINE_END = { x: 0.28, y: 0.27, z: 0.12 } as const;
+import { BONE, LEN, mix, vec, type Frame, type Joints } from './skeleton';
 
 /** A small ram-air wing overhead: arched, with a seam between cells, its middle line at the origin. */
-export function wingModel(): THREE.Group {
+export function wingModel() {
   const group = new THREE.Group();
   const cells = 14;
   const positions: number[] = [];
   const colors: number[] = [];
-  const lines: number[] = [];
   const bands: Cloth[] = ['trim', 'hat', 'deck', 'jacket'];
   const at = (u: number, v: number, top: number) => {
     const a = (u - 0.5) * 2.1;
@@ -42,20 +38,41 @@ export function wingModel(): THREE.Group {
         }
       }
     }
-    if (i % 2 === 0) {
-      const p = at((i + 0.5) / cells, 0.3, 0);
-      lines.push(p.x, p.y, p.z, Math.sign(p.x) * LINE_END.x, LINE_END.y, LINE_END.z);
-    }
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
-  group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide })));
-  const cords = new THREE.BufferGeometry();
-  cords.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
-  group.add(new THREE.LineSegments(cords, new THREE.LineBasicMaterial({ color: '#2a2c33' })));
-  return group;
+  const canopy = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }));
+  canopy.name = 'canopy';
+  group.add(canopy);
+  // One transform per line keeps the grip and the moving canopy connected in
+  // both the local picture and engines which only receive rigid transforms.
+  const up = vec(0, 1, 0);
+  const cord = new THREE.BufferGeometry().setFromPoints([vec(), up]);
+  const material = new THREE.LineBasicMaterial({ color: '#2a2c33' });
+  const lines = [0, 2, 4, 6, 7, 9, 11, 13].map((i) => {
+    const line = new THREE.Line(cord, material);
+    line.name = 'wing-line';
+    group.add(line);
+    return { line, anchor: at((i + 0.5) / cells, 3 / 8, 0) };
+  });
+  const span = vec();
+  function setWing(joints: Joints, opening: number, yaw: number, bank: number, pitch: number): void {
+    canopy.position.copy(joints.neck);
+    canopy.position.y += 0.36 * opening;
+    canopy.rotation.set(pitch, -yaw, bank, 'YZX');
+    canopy.scale.set(mix(0.2, 1, opening), mix(0.5, 1, opening), mix(0.4, 1, opening));
+    canopy.updateMatrix();
+    for (const { line, anchor } of lines) {
+      const hand = anchor.x * Math.cos(yaw) > 0 ? 0 : 1;
+      line.position.set(0, -LEN.grip, 0).applyQuaternion(joints.hands[hand]).add(joints.wrists[hand]);
+      span.copy(anchor).applyMatrix4(canopy.matrix).sub(line.position);
+      line.scale.y = span.length();
+      line.quaternion.setFromUnitVectors(up, span.normalize());
+    }
+  }
+  return { group, setWing };
 }
 
 const CELLS = 6;

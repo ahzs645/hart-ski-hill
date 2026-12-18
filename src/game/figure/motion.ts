@@ -135,6 +135,7 @@ export class Motion {
       lift: go('lift', share(seat === 'tow'), 7),
       sit: go('sit', share(seat === 'chair' || seat === 'cabin'), 8),
       wing: go('wing', share(s.wing && !s.grounded), 7),
+      pitch: go('pitch', s.pitch ?? 0, 15),
       suit: go('suit', share(s.suit && !s.grounded && !s.wing), 7),
       lie: go('lie', share(s.lying), 5.5),
       fall: go('fall', share(s.fallen), s.fallen ? 12 : 7.5),

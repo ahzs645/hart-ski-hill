@@ -51,7 +51,8 @@ export interface PlainMesh {
 const CABLE_M = 0.05;
 /** A lift's rope, thicker than it is: an engine does not widen it with distance, and at its true size it breaks up past one tower. */
 const HAUL_ROPE_M = 0.11;
-const CORD_M = 0.012;
+/** Keep the suspension lines visible from the wider chase camera with the canopy open. */
+const CORD_M = 0.032;
 
 type Coloured = THREE.Material & { color?: THREE.Color; roughness?: number; vertexColors?: boolean };
 

@@ -7,10 +7,21 @@ const FELT = { airTime: 0, airLeft: 0, impact: 0, landed: 9, pole: 0, poled: 9, 
 const moment = (clock: number): Moment => ({
   clock, x: 10 * Math.sin(clock), y: 100 - clock, z: 10 * Math.cos(clock), vx: 10 * Math.cos(clock), vy: -1, vz: -10 * Math.sin(clock),
   heading: 0, turned: 0, slide: 0, plough: 0, push: 0, down: 0, lean: 0, tuck: 0, grounded: true, backwards: false,
-  grabbing: false, wing: false, suit: false, windup: 0, bite: 0, deep: 0, weight: 1, onRail: false, felt: FELT,
+  grabbing: false, wing: false, pitch: 0, suit: false, windup: 0, bite: 0, deep: 0, weight: 1, onRail: false, felt: FELT,
 });
 
 describe('the ride recorded', () => {
+  it('eases the wing pitch and keeps one contact per trunk strike', () => {
+    const recording = new Recording();
+    const tree = { impact: 12, side: -0.3, bare: false };
+    recording.add(0, () => ({ ...moment(0), wing: true, pitch: -1 }));
+    for (const t of [0.1, 0.2]) recording.add(t, () => ({ ...moment(t), wing: true, pitch: 1, felt: { ...FELT, tree } }));
+    expect(recording.at(0.05)!.pitch).toBeCloseTo(0);
+    expect(recording.at(0.05)!.felt.tree).toBeUndefined();
+    expect(recording.at(0.1)!.felt.tree).toBe(tree);
+    expect(recording.at(0.15)!.felt.tree).toBe(tree);
+  });
+
   it('keeps 24 moments a second, for five minutes, and finds any time between them on the curve', () => {
     const recording = new Recording();
     for (let t = 0; t < 400; t += 1 / 60) recording.add(t, () => moment(t));

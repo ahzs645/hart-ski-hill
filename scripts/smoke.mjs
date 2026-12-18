@@ -426,12 +426,18 @@ async function main() {
       await page.locator('.ability-btn[data-ability="wing"]').evaluate((el) => el.classList.contains('is-active')),
       'Wing ability activates with G',
     );
+    const wing = page.locator('[data-ability="wing"]');
+    await page.keyboard.down('KeyD');
+    await page.waitForTimeout(400);
+    check((await wing.locator('.ability-state').innerText()).trim().toLowerCase() === 'bank', 'steering banks the wing');
+    await page.keyboard.up('KeyD');
     await page.keyboard.press('KeyF');
     await page.waitForTimeout(80);
     check(
       await page.locator('.ability-btn[data-ability="suit"]').evaluate((el) => el.classList.contains('is-active')),
       'Suit ability activates with F',
     );
+    check((await wing.getAttribute('aria-pressed')) === 'false', 'the suit replaces the wing');
     await page.keyboard.press('KeyQ');
     await page.waitForTimeout(80);
     check(
@@ -443,7 +449,7 @@ async function main() {
     await page.keyboard.up('KeyV');
     await page.waitForTimeout(400);
 
-    // Resting needs snow underfoot, and the Wing is still up.
+    // Resting needs snow underfoot.
     await page.keyboard.press('KeyR');
     await page.keyboard.press('KeyX');
     await page.waitForTimeout(250);
@@ -623,6 +629,20 @@ async function main() {
     await hand.waitForTimeout(3000);
     check((await thumbSpeed()) === 0, 'pulling the stick down stops the rider');
     await lift(1);
+    const touchWing = hand.locator('[data-ability="wing"]');
+    await touchWing.tap();
+    check((await touchWing.getAttribute('aria-pressed')) === 'true', 'a tap deploys the wing');
+    await press(4, 90, 640);
+    await press(4, 90, 695);
+    await hand.waitForTimeout(400);
+    check((await touchWing.locator('.ability-state').innerText()).trim().toLowerCase() === 'flare', 'pulling back flares the wing');
+    const hint = await hand.locator('.ride-toast.is-flight').boundingBox();
+    const buttons = await hand.locator('.touch-buttons').boundingBox();
+    check(hint.y + hint.height < buttons.y, 'the flight hint stays above the touch controls');
+    await hand.screenshot({ path: join(artifacts, 'smoke-touch-wing.png') });
+    await lift(4);
+    await touchWing.tap();
+    check((await touchWing.getAttribute('aria-pressed')) === 'false', 'a second tap folds the wing');
     await hand.setViewportSize({ width: 844, height: 390 });
     await hand.waitForTimeout(400);
     const apart = await hand.evaluate(() => {

@@ -241,8 +241,29 @@ describe('riding', () => {
 
   it('hits a tree hard enough to fall only at speed', () => {
     const tree = { treeAt: (x: number, z: number) => (Math.hypot(x, z - 12) < 1 ? { x: 0.1, z: 12, reach: 1, heightM: 12, bare: false } : null) };
-    expect(go(rider('skis', slope(0, tree), 12), 2)).toContainEqual({ type: 'fall', cause: 'tree' });
-    expect(types(go(rider('skis', slope(0, tree), 5), 4))).not.toContain('fall');
+    const fast = go(rider('skis', slope(0, tree), 12), 2).filter((e) => e.type === 'fall');
+    expect(fast).toHaveLength(1);
+    expect(fast[0]).toMatchObject({ cause: 'tree', tree: { bare: false } });
+    expect(fast[0].tree!.side).toBeLessThan(0);
+    expect(fast[0].tree!.impact).toBeGreaterThan(9);
+    const slow = go(rider('skis', slope(0, tree), 5), 4);
+    expect(types(slow)).not.toContain('fall');
+    const bump = slow.find((e) => e.type === 'bump');
+    expect(bump?.tree?.impact).toBeLessThan(5);
+  });
+
+  it('keeps the side and speed of a glancing trunk hit with falls off', () => {
+    const hit = (x: number) => {
+      const tree = { x, z: 4, reach: 1, heightM: 10, bare: true };
+      const r = rider('skis', slope(0, { treeAt: (_, z) => Math.hypot(x, z - 4) < 1 ? tree : null }), 16, { falls: false });
+      const bumps = go(r, 0.65).filter((e) => e.type === 'bump');
+      expect(bumps).toHaveLength(1);
+      expect(bumps[0].tree!.bare).toBe(true);
+      return bumps[0].tree!;
+    };
+    expect(hit(-0.7).side).toBeCloseTo(-hit(0.7).side);
+    expect(hit(0).side).toBe(0);
+    expect(hit(0.7).impact).toBeLessThan(hit(0).impact);
   });
 
   it('bites into the snow after the body goes over, later in powder than on a hard run', () => {
@@ -376,6 +397,9 @@ describe('riding', () => {
     expect(brushes.length).toBeGreaterThan(0);
     // Going towards +z with the tree to the smaller x: it is on the right.
     expect(brushes[0]).toMatchObject({ side: 1 });
+    const straight = rider('skis', slope(0, { treeAt: near }), 8);
+    const headOn = go(straight, 2).find((e) => e.type === 'brush');
+    expect(headOn).toMatchObject({ side: 0, hard: 1 });
     const free = rider('skis', slope(0), 8);
     go(free, 3);
     expect(past.speed).toBeLessThan(free.speed);
@@ -401,6 +425,102 @@ describe('riding', () => {
     const end = [...events, ...rest].find((e) => e.type === 'rail-end');
     expect(end?.type === 'rail-end' && end.metres).toBeGreaterThan(2);
     expect(types([...events, ...rest])).not.toContain('fall');
+  });
+});
+
+describe('flight', () => {
+  function airborne() {
+    const ride = rider('skis', slope(0), 18);
+    ride.grounded = false;
+    ride.y += 50;
+    ride.vy = -5;
+    return ride;
+  }
+
+  function fly(ride: Riding, seconds: number, input: Partial<RideInput> = {}, fps = 60, suit = false) {
+    const events: RideEvent[] = [];
+    for (let i = 0; i < Math.round(seconds * fps); i++)
+      events.push(...ride.step(1 / fps, { ...IDLE, ...input }, { wing: !suit, suit }));
+    return events;
+  }
+
+  it('launches from a stop but opening in the air gives no second jump', () => {
+    const ride = rider('board', slope(0));
+    ride.launchWing();
+    expect(ride.grounded).toBe(false);
+    expect(ride.vy).toBeGreaterThan(0);
+    expect(ride.speed).toBeGreaterThan(0);
+    const falling = airborne();
+    falling.launchWing();
+    expect(falling.vy).toBe(-5);
+    fly(falling, 1 / 60);
+    expect(falling.vy).toBeLessThan(-5);
+    fly(falling, 1);
+    expect(falling.vy).toBeGreaterThan(-5);
+  });
+
+  it('banks progressively to either side, loses lift in the turn and levels on release', () => {
+    const left = airborne(), right = airborne(), straight = airborne();
+    fly(right, 0.1, { steer: 1 });
+    expect(right.edge).toBeGreaterThan(0);
+    expect(right.edge).toBeLessThan(0.6);
+    fly(right, 0.9, { steer: 1 });
+    fly(left, 1, { steer: -1 });
+    fly(straight, 1);
+    expect(right.pos.x).toBeLessThan(-1);
+    expect(left.pos.x).toBeCloseTo(-right.pos.x);
+    expect(right.y).toBeLessThan(straight.y);
+    fly(right, 1);
+    expect(right.edge).toBeLessThan(0.01);
+    expect(right.spin).toBe(0);
+  });
+
+  it('trades height for speed in a dive and speed for a softer touchdown in a flare', () => {
+    const glide = airborne(), dive = airborne(), suit = airborne();
+    fly(glide, 2);
+    fly(dive, 2, { tuck: true });
+    fly(suit, 2, {}, 60, true);
+    expect(dive.speed).toBeGreaterThan(glide.speed);
+    expect(dive.y).toBeLessThan(glide.y);
+    expect(suit.speed).toBeGreaterThan(glide.speed);
+    expect(suit.y).toBeLessThan(glide.y);
+    const landing = (brake: boolean) => {
+      const ride = airborne();
+      ride.y = 503;
+      const event = fly(ride, 1, { brake }).find((e) => e.type === 'land');
+      expect(event).toBeDefined();
+      expect(ride.pitch).toBe(0);
+      return event!.impact;
+    };
+    expect(landing(true)).toBeLessThan(landing(false));
+    const held = airborne();
+    fly(held, 5, { brake: true });
+    expect(held.vy).toBeLessThan(0);
+    expect(held.speed).toBeLessThan(glide.speed);
+  });
+
+  it('meets a trunk below its crown without snapping to the ground and flies clear above it', () => {
+    const pass = (height: number) => {
+      const tree = { x: 0.2, z: 5, reach: 0.8, heightM: 10, bare: false };
+      const ride = rider('board', slope(0, { treeAt: (x, z, margin = 0) => Math.hypot(x - tree.x, z - tree.z) < tree.reach + margin ? tree : null }), 15);
+      ride.grounded = false;
+      ride.y += height;
+      const events = fly(ride, 0.6);
+      expect(ride.y).toBeGreaterThan(500 + height - 3);
+      return types(events);
+    };
+    expect(pass(6)).toEqual(['brush', 'bump']);
+    expect(pass(13)).toEqual([]);
+  });
+
+  it('follows the same bank and dive at 30 and 120 frames a second', () => {
+    const path = (fps: number) => {
+      const ride = airborne();
+      fly(ride, 2, { steer: 0.6, tuck: true }, fps);
+      fly(ride, 1, { brake: true }, fps);
+      return [ride.pos.x, ride.pos.z, ride.y, ride.vy, ride.heading];
+    };
+    expect(path(30)).toEqual(path(120));
   });
 });
 

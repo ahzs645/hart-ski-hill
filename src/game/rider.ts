@@ -11,7 +11,7 @@ import { SuitCloth, wingModel } from './figure/canopy';
 import { Figure } from './figure/figure';
 import { Motion, Springs } from './figure/motion';
 import type { Gear } from './figure/pose';
-import { clamp, mix } from './figure/skeleton';
+import { clamp } from './figure/skeleton';
 import type { RiderPose } from './rideRenderer';
 import { SLIDE_ANGLE } from './riding';
 
@@ -45,12 +45,12 @@ export class Rider {
   private tumbling = 0;
 
   constructor() {
-    this.wing.traverse((part) => {
+    this.wing.group.traverse((part) => {
       part.castShadow = part.receiveShadow = true;
     });
-    this.group.add(this.figure.group, this.wing, this.suit.mesh);
+    this.group.add(this.figure.group, this.wing.group, this.suit.mesh);
     this.suit.mesh.castShadow = this.suit.mesh.receiveShadow = true;
-    this.wing.visible = this.suit.mesh.visible = false;
+    this.wing.group.visible = this.suit.mesh.visible = false;
     this.group.name = 'rider';
   }
 
@@ -91,7 +91,7 @@ export class Rider {
 
     const { suit, wing } = pose;
     const aloft = springs.to('aloft', s.grounded ? 0 : 1, 9, dt);
-    const dip = aloft * clamp(-s.climb * 0.035, -0.25, 0.3) * (1 - wing) * (1 - suit) + suit * SOAR;
+    const dip = aloft * clamp(-s.climb * 0.035, -0.25, 0.3) * (1 - wing) * (1 - suit) + suit * (SOAR - 0.24 * pose.pitch);
     // The gear is turned into a turn ahead of the body's path, less the more it is already across.
     const steer = springs.to('steer', s.lean, 12, dt) * (this.currentGear === 'board' ? 0.5 : 0.22) * (1 - Math.abs(s.slide)) * (1 - wing) * (1 - suit);
     const yaw = (s.backwards ? Math.PI : 0) + s.spin + s.slide * SLIDE_ANGLE - steer + this.tumble;
@@ -106,11 +106,11 @@ export class Rider {
 
     this.figure.wear(pose);
     const { joints } = this.figure.posed;
-    this.wing.visible = wing > 0.02;
-    if (this.wing.visible) {
-      this.wing.position.copy(joints.neck);
-      this.wing.rotation.set(0.16 + Math.sin(this.time * 2.1) * 0.03, -yaw, pose.lean * (s.backwards ? -1 : 1) * 0.5);
-      this.wing.scale.set(mix(0.2, 1, wing), mix(0.5, 1, wing), mix(0.4, 1, wing));
+    this.wing.group.visible = wing > 0.02;
+    if (this.wing.group.visible) {
+      const bank = pose.lean * (s.backwards ? -1 : 1) * 0.64;
+      const pitch = 0.1 - 0.26 * pose.pitch + Math.sin(this.time * 2.1) * 0.02;
+      this.wing.setWing(joints, wing, yaw, bank, pitch);
     }
     this.suit.mesh.visible = suit > 0.05;
     if (this.suit.mesh.visible) this.suit.stretch(joints, this.figure.bones, this.time);

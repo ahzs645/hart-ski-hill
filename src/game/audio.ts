@@ -5,6 +5,7 @@
  */
 
 import { prepareSnowSound, SnowSound, STILL, type SnowState } from './snowSound';
+import type { TreeHit } from './riding';
 
 /** How loud the ride is, all of it. */
 const LEVEL = 0.6;
@@ -109,6 +110,10 @@ export class RideAudio {
 
   crash(side = 0): void {
     this.snow?.knock(side);
+  }
+
+  trunk(hit: TreeHit): void {
+    this.snow?.trunk(hit);
   }
 
   /** In among branches, on one side. */

@@ -81,6 +81,7 @@ export class Figure {
   wear(pose: Pose): void {
     // Closed round a pole, or round the lines of the wing.
     const closed = this.gear === 'skis' || pose.wing > 0.5;
+    for (const pole of this.poles) pole.visible = this.gear === 'skis' && pose.wing < 0.12 && pose.suit < 0.12;
     for (const mesh of this.fists) mesh.visible = closed;
     for (const mesh of this.hands) mesh.visible = !closed;
     const posed = (this.posed = poseOf(this.gear, pose));

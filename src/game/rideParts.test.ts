@@ -187,12 +187,15 @@ describe('the rider as a headless figure', () => {
     expect(onBoard).not.toEqual(onSkis);
     // Hidden on the snow in both: the wing, its cords and the suit's cloth, and the stiff pieces nobody asked for.
     const wing = onBoard.map((hidden, i) => hidden && onSkis[i] && !figure.parts[i].id.startsWith('rider/piece'));
-    expect(wing.filter(Boolean).length).toBe(3);
+    const hidden = figure.parts.filter((_, i) => wing[i]).map((part) => part.id);
+    expect(hidden.filter((id) => id.endsWith('-wing-line'))).toHaveLength(8);
+    expect(hidden.filter((id) => id.endsWith('-canopy'))).toHaveLength(1);
+    expect(hidden).toContain('rider/wingsuit');
     // In the air under the wing, it is shown.
     for (let k = 0; k < 20; k++) figure.pose(pose({ wing: true, grounded: false }), 0.1);
     const flying = zeros(figure.transforms());
     // Under the wing: the wing and cords shown, the suit still not worn.
-    expect(wing.filter((was, i) => was && !flying[i])).toHaveLength(2);
+    expect(figure.parts.filter((_, i) => wing[i] && flying[i]).map((part) => part.id)).toEqual(['rider/wingsuit']);
 
     figure.show(false);
     expect(figure.transforms().every((v) => v === 0)).toBe(true);

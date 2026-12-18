@@ -8,6 +8,8 @@
  * materials and filters, mixed here for this ride’s own physics. Its music is not here.
  */
 
+import type { TreeHit } from './riding';
+
 const PI = Math.PI;
 const TAU = PI * 2;
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -75,6 +77,8 @@ interface Material {
   chirps: AudioBuffer[];
   poles: AudioBuffer[];
   rustles: AudioBuffer[];
+  wood: AudioBuffer;
+  snap: AudioBuffer;
 }
 
 /** The rate the noise is made at: a context at another rate resamples it. */
@@ -308,7 +312,31 @@ function* materialSteps(): Generator<void, Material> {
       for (let i = 0; i < d.length; i++) d[i] = Math.tanh((d[i] / peak) * 1.8) * 0.8 * Math.min(1, (d.length - i) / fade);
     });
   });
-  return { white, pink, sand, patter, slow, creak, chirps, poles, rustles };
+  yield;
+  // A padded blow excites a few unevenly spaced modes in the wood. The higher
+  // ones die first, leaving a short hollow knock under the splintering bark.
+  const wood = buffer(1, Math.round(sr * 0.34), (d) => {
+    for (const [hz, decay, weight] of [[98, 0.061, 0.68], [212, 0.047, 0.5], [362, 0.032, 0.38], [725, 0.016, 0.24], [1290, 0.009, 0.12]]) {
+      const loss = Math.exp(-1 / (sr * decay));
+      let amp = weight;
+      for (let i = 0; i < d.length; i++, amp *= loss) d[i] += amp * Math.sin(TAU * hz * i / sr);
+    }
+    let grain = 0;
+    for (let i = 0; i < d.length; i++) {
+      grain += 0.12 * (gauss() - grain);
+      d[i] = Math.min(1, i / (sr * 0.001)) * Math.tanh(d[i] + 1.6 * grain * Math.exp(-i / (sr * 0.042)));
+    }
+  });
+  const snap = buffer(1, Math.round(sr * 0.18), (d) => {
+    for (const [delay, level] of [[0.001, 1], [0.008, 0.65], [0.025, 0.42], [0.057, 0.25], [0.108, 0.14]]) {
+      const at = Math.round(sr * delay);
+      ring(d, at, lerp(470, 720, rnd()), 13, level);
+      ring(d, at, lerp(1400, 2600, rnd()), 17, level * 0.6);
+      click(d, at, 0.35 * level);
+    }
+    for (let i = 0; i < d.length; i++) d[i] = Math.tanh(d[i]);
+  });
+  return { white, pink, sand, patter, slow, creak, chirps, poles, rustles, wood, snap };
 }
 
 let making: Generator<void, Material> | null = null;
@@ -648,7 +676,26 @@ export class SnowSound {
     this.chirpedAt = t;
   }
 
-  /** A trunk, or the ground, taken hard. */
+  /** A glancing tap stays dry. Hit squarely at speed and the wood cracks,
+   * followed by the branches shaking and their snow coming down on that side. */
+  trunk({ impact, side, bare }: TreeHit): void {
+    const t = this.ctx.currentTime;
+    const force = sat(impact / 15);
+    const hard = smooth(2, 13, impact);
+    const rate = (bare ? 1.15 : 1) * (1.16 - 0.32 * force + 0.06 * Math.abs(side));
+    this.play(this.material.wood, 0.11 + 0.96 * force ** 0.9, side * 0.68, rate);
+    this.play(this.material.snap, 0.04 + 0.72 * hard, side * 0.8, rate * 1.08, t + 0.006);
+    if (hard > 0) {
+      this.play(this.next(this.material.rustles), (bare ? 0.16 : 0.52) * hard, side * 0.58, 0.8 + 0.1 * force, t + 0.055);
+      if (!bare) {
+        this.sift.pan.pan.setTargetAtTime(side * 0.52, t, 0.035);
+        SnowSound.hit(this.sift.gain.gain, t + 0.13, 0.24 * hard, 0.045, 0.12, 0.2);
+      }
+    }
+    this.chirpedAt = t;
+  }
+
+  /** A fall on the snow. */
   knock(side = 0): void {
     const t = this.ctx.currentTime;
     const { osc, gain } = this.thump;
@@ -663,7 +710,7 @@ export class SnowSound {
 
   /** Among branches on one side: louder the deeper in, a little faster at speed. */
   brush(side: number, hard: number, speed: number): void {
-    this.play(this.next(this.material.rustles), 0.22 + 0.3 * sat(hard), side * 0.55, (0.88 + 0.2 * sat(speed / 20)) * (0.94 + 0.12 * Math.random()));
+    this.play(this.next(this.material.rustles), 0.12 + 0.31 * sat(hard), side * 0.55, (0.88 + 0.2 * sat(speed / 20)) * (0.94 + 0.12 * Math.random()));
   }
 
   /** One pole touched, on its side; both, never quite together, when pushing. */

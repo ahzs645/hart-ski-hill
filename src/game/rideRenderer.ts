@@ -145,6 +145,8 @@ export interface RiderPose {
   grounded: boolean;
   grabbing: boolean;
   wing: boolean;
+  /** Flight control, from a dive (-1) to a flare (1). */
+  pitch?: number;
   suit: boolean;
   lying: boolean;
   onLift: boolean;

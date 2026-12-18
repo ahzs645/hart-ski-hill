@@ -33,7 +33,7 @@ import {
   type RideViewpoint,
   type RideWorld,
 } from './rideRenderer';
-import { jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning, type Surface } from './riding';
+import { BOUGHS_M, jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning, type Surface } from './riding';
 import { breezeAt } from './breeze';
 import { SnowThrown, type Throwing } from './snowThrown';
 import { clearTrees, standingTrees } from './world/forest';
@@ -138,7 +138,8 @@ const MINIMAP_MARGIN_M = 220;
 const MINIMAP_RIDER_Y = 0.62;
 const ABILITY_KEYS: AbilityKey[] = ['wing', 'suit', 'drink'];
 const ABILITY_CONFIG: Record<AbilityKey, { name: string; duration: number; cooldown: number }> = {
-  wing: { name: 'Wing', duration: 5.5, cooldown: 10 },
+  // The wing folds on command or touchdown, even on a descent lasting several minutes.
+  wing: { name: 'Wing', duration: Infinity, cooldown: 10 },
   suit: { name: 'Suit', duration: 5, cooldown: 9 },
   drink: { name: 'Drink', duration: 4, cooldown: 8 },
 };
@@ -157,7 +158,7 @@ const FALL_TEXT: Record<FallCause, string> = {
   landing: 'Landed sideways',
   impact: 'Landed too hard',
 };
-const BUMP_TEXT: Record<FallCause, string> = { ...FALL_TEXT, tree: 'Tree! Ease off the trees' };
+const BUMP_TEXT: Record<FallCause, string> = { ...FALL_TEXT, tree: 'Clipped a tree' };
 const SPIN_POINTS: Record<number, number> = { 180: 150, 360: 300, 540: 500, 720: 800 };
 /** How close to the bottom of a lift its button shows, metres. */
 const LIFT_NEAR_M = 25;
@@ -446,7 +447,7 @@ export class RideView {
             <span class="hud-speed-value">0</span><span class="hud-unit">km/h</span>
           </div>
         </div>
-        <button type="button" class="ability-btn ability-btn-wing" data-ability="wing" aria-label="Wing ability (G)" title="Wing (G): glide through the air">
+        <button type="button" class="ability-btn ability-btn-wing" data-ability="wing" aria-label="Wing ability (G)" aria-pressed="false" title="G to open or fold the wing · W to dive · S to flare">
           <span class="ability-key">G</span>
           <svg viewBox="0 0 32 24" width="30" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 11C8 3 24 3 29 11c-8-3-18-3-26 0Z" fill="currentColor" fill-opacity=".2"/><path d="M5 11l11 11 11-11M12 9l4 13 4-13" stroke-width="1.3"/></svg>
           <span class="ability-name">Wing</span><span class="ability-state">Ready</span>
@@ -492,6 +493,7 @@ export class RideView {
             <span><kbd>Space</kbd> tap to hop, hold and release to jump, or hold through a lip</span>
             <span><kbd>Shift</kbd>/<kbd>J</kbd>/<kbd>K</kbd> grab in the air; on the snow, turn backwards (switch)</span>
             <span><kbd>E</kbd>/<kbd>B</kbd> boost · <kbd>G</kbd> wing · <kbd>F</kbd> suit · <kbd>Q</kbd> drink</span>
+            <span>In flight, steer to bank · <kbd>W</kbd> dive · <kbd>S</kbd> flare · <kbd>G</kbd> fold wing</span>
             <span>Drag to look around · <kbd>V</kbd> look back · <kbd>L</kbd> lift · <kbd>X</kbd> lie down</span>
             <span><kbd>C</kbd> camera · <kbd>R</kbd> respawn · <kbd>H</kbd> HUD</span>
             <span><kbd>P</kbd> replay · <kbd>O</kbd> photo · <kbd>Y</kbd> clip · <kbd>I</kbd> headlamp</span>
@@ -503,6 +505,7 @@ export class RideView {
             <span><b>Push up</b> tuck, and push along the flat</span>
             <span><b>Pull down</b> <span class="help-brake"></span></span>
             <span><b>Jump</b> tap to hop, hold and release to jump, or hold through a lip</span>
+            <span><b>Wing</b> tap to open or fold. Steer to bank, push up to dive and pull down to flare.</span>
             <span><b>Drag the view</b> look around</span>
             <span><b>Switch</b> ride backwards; in the air it is <b>Grab</b></span>
           </div>
@@ -1291,6 +1294,7 @@ export class RideView {
 
   private showToast(message: string): void {
     this.toast.textContent = message;
+    this.toast.classList.toggle('is-flight', this.abilities.wing.active > 0);
     this.toast.classList.add('is-visible');
     window.clearTimeout(this.toastTimeout);
     this.toastTimeout = window.setTimeout(() => this.toast.classList.remove('is-visible'), 1500);
@@ -1354,6 +1358,12 @@ export class RideView {
     if (this.lying) this.toggleLieDown(false);
     const slot = this.abilities[key];
     const config = ABILITY_CONFIG[key];
+    if (key === 'wing' && slot.active > 0) {
+      slot.active = 0;
+      this.updateAbilityHud();
+      this.showToast('Wing folded');
+      return;
+    }
     if (slot.cooldown > 0) {
       this.showToast(`${config.name} recharging (${Math.ceil(slot.cooldown)}s)`);
       return;
@@ -1362,24 +1372,27 @@ export class RideView {
     slot.cooldown = config.cooldown;
     slot.duration = config.duration;
     slot.cooldownTotal = config.cooldown;
-    this.updateAbilityHud();
     this.audio.resume();
     this.audio.whoosh();
     if (key === 'wing') {
-      if (this.ride.grounded || this.ride.rail) this.ride.jump(4.6);
-      else this.ride.vy = Math.max(this.ride.vy, 4.6);
-      this.showToast('Wing deployed — glide');
+      this.abilities.suit.active = 0;
+      this.jumpHeld = null;
+      this.ride.launchWing();
+      this.showToast(this.touch ? 'Push up to dive · Pull down to flare' : 'W dive · S flare · G fold');
     } else if (key === 'suit') {
-      this.showToast('Wingsuit on — faster, floatier airs');
+      this.abilities.wing.active = 0;
+      this.showToast('Wingsuit · W dive · S flare');
     } else {
       this.ride.speed = Math.min(MAX_SPEED, this.ride.speed + 5.5);
       this.showToast('Energy drink — speed burst and boost refill');
     }
+    this.updateAbilityHud();
   }
 
   private updateAbilities(dt: number): void {
     for (const key of ABILITY_KEYS) {
       const slot = this.abilities[key];
+      if (key === 'wing' && slot.active > 0) continue;
       if (slot.cooldown > 0) slot.cooldown = Math.max(0, slot.cooldown - dt);
       if (slot.active > 0) slot.active = Math.max(0, slot.active - dt);
     }
@@ -1425,6 +1438,7 @@ export class RideView {
   private onRideEvent(event: RideEvent): void {
     switch (event.type) {
       case 'land': {
+        this.abilities.wing.active = 0;
         this.felt = { ...this.felt, impact: event.impact, landed: 0 };
         if (event.airTime > 0.14) this.audio.land(event.impact);
         if (event.airTime > 0.3) this.thrown.land(event.impact, this.throwing());
@@ -1461,19 +1475,22 @@ export class RideView {
         this.thrown.pole(event.side, this.throwing());
         break;
       case 'brush':
-        this.felt = { ...this.felt, brush: event.side, brushed: 0 };
+        this.felt = { ...this.felt, brush: event.side, brushDepth: event.hard, brushed: 0 };
         this.audio.brush(event.side, event.hard, this.ride.speed);
         this.thrown.bough(event.side, event.hard, this.throwing());
         break;
       case 'bump':
-        this.audio.crash();
-        this.showToast(BUMP_TEXT[event.cause]);
-        break;
       case 'fall':
-        this.jumpHeld = null;
-        this.audio.crash();
-        this.thrown.land(7, this.throwing());
-        this.showToast(FALL_TEXT[event.cause]);
+        if (event.tree) {
+          this.felt = { ...this.felt, tree: event.tree };
+          this.audio.trunk(event.tree);
+        } else this.audio.crash();
+        if (event.type === 'fall') {
+          this.abilities.wing.active = 0;
+          this.jumpHeld = null;
+          this.thrown.land(7, this.throwing());
+          this.showToast(FALL_TEXT[event.cause]);
+        } else this.showToast(BUMP_TEXT[event.cause]);
         break;
       default:
         break;
@@ -1728,6 +1745,7 @@ export class RideView {
       backwards: ride.backwards,
       grabbing: ride.grabbing,
       wing: this.abilities.wing.active > 0 && !this.onLift,
+      pitch: ride.pitch,
       suit: this.abilities.suit.active > 0 && !this.onLift,
       windup: jumpCharge(this.jumpHeld ?? 0),
       bite: ride.bite,
@@ -1759,7 +1777,7 @@ export class RideView {
     ride.pos = { x: m.x, z: m.z };
     Object.assign(ride, {
       y: m.y, vx: m.vx, vy: m.vy, vz: m.vz, heading: m.heading, spin: m.turned, pivot: 0, slide: m.slide,
-      plough: m.plough, push: m.push, down: m.down, bite: m.bite, deep: m.deep, load: m.weight,
+      plough: m.plough, push: m.push, down: m.down, bite: m.bite, deep: m.deep, load: m.weight, pitch: m.pitch,
       grounded: m.grounded, backwards: m.backwards, grabbing: m.grabbing,
       rail: null,
     });
@@ -1799,6 +1817,7 @@ export class RideView {
 
   /** What the body felt between two moments of a replay, thrown up and heard again. */
   private relive(was: Felt, now: Felt): void {
+    if (now.tree && now.tree !== was.tree) this.audio.trunk(now.tree);
     if (now.landed < was.landed && now.impact > 0) {
       this.audio.land(now.impact);
       this.thrown.land(now.impact, this.throwing());
@@ -1808,8 +1827,8 @@ export class RideView {
       this.thrown.pole(now.pole, this.throwing());
     }
     if (now.brushed < was.brushed) {
-      this.audio.brush(now.brush, 0.6, this.ride.speed);
-      this.thrown.bough(now.brush, 0.6, this.throwing());
+      this.audio.brush(now.brush, now.brushDepth ?? 0.6, this.ride.speed);
+      this.thrown.bough(now.brush, now.brushDepth ?? 0.6, this.throwing());
     }
   }
 
@@ -1971,7 +1990,7 @@ export class RideView {
 
     const { ride } = this;
     const input = this.controls.read();
-    if (this.started) {
+    if (this.started && !this.abilities.wing.active) {
       if (input.steer !== 0) this.markSchoolStep('steer');
       if (input.tuck) this.markSchoolStep('tuck');
     }
@@ -2017,7 +2036,8 @@ export class RideView {
     // Skier animation state.
     const tucking = input.tuck && this.jumpHeld === null && !ride.pushingOff && ride.down === 0;
     this.tuckAmount += ((tucking ? 1 : 0) - this.tuckAmount) * ease(8, dt);
-    this.lean += (ride.edge * clamp(ride.speed / 14, 0, 1) - this.lean) * ease(9, dt);
+    const flying = !ride.grounded && (extras.wing || extras.suit);
+    this.lean += (ride.edge * (flying ? 1 : clamp(ride.speed / 14, 0, 1)) - this.lean) * ease(flying ? 18 : 9, dt);
 
     this.easeTime(dt, extras.wing || extras.suit);
     this.hear(dt, tucking);
@@ -2157,7 +2177,8 @@ export class RideView {
     const turn = Math.atan2(Math.sin(this.headingWas - ride.heading), Math.cos(this.headingWas - ride.heading));
     this.headingWas = ride.heading;
     this.lateral += ((turn / Math.max(dt, 1e-3)) * ride.speed * (1 / 9.81) - this.lateral) * ease(12, dt);
-    const tree = this.ground.treeAt(ride.pos.x, ride.pos.z, PASS_M);
+    const nearby = this.ground.treeAt(ride.pos.x, ride.pos.z, PASS_M);
+    const tree = nearby && (ride.grounded || ride.y <= this.ground.heightAt(nearby.x, nearby.z) + nearby.heightM) ? nearby : null;
     const dx = tree ? tree.x - ride.pos.x : 0;
     const dz = tree ? tree.z - ride.pos.z : 0;
     const away = Math.hypot(dx, dz);
@@ -2165,10 +2186,12 @@ export class RideView {
     // Heard once, as it draws level.
     if (tree && ride.speed > 7 && (this.passed?.x !== tree.x || this.passed.z !== tree.z) && dx * ride.vx + dz * ride.vz < 0) {
       this.passed = { x: tree.x, z: tree.z };
-      const right = -dx * Math.cos(ride.heading) + dz * Math.sin(ride.heading);
-      this.audio.pass(Math.sign(right) || 1, 1 - away / PASS_M, ride.speed);
-      // The air of a rider going by fast shakes a breath of snow off the near side.
-      if (ride.speed > 12 && !tree.bare) this.thrown.bough(Math.sign(right) || 1, 0.35 * (1 - away / PASS_M), this.throwing(), Math.max(0.3, away - 1));
+      // Inside the branches the ride already made a brush or impact sound.
+      if (away > tree.reach + BOUGHS_M && away < PASS_M) {
+        const side = Math.sign(-dx * Math.cos(ride.heading) + dz * Math.sin(ride.heading)) || 1;
+        this.audio.pass(side, 1 - away / PASS_M, ride.speed);
+        if (ride.speed > 12 && !tree.bare) this.thrown.bough(side, 0.35 * (1 - away / PASS_M), this.throwing(), Math.max(0.3, away - 1));
+      }
     }
     const seat = this.replayMoment?.seat;
     const contact = ride.grounded && !ride.rail && !this.replayMoment?.onRail && (!seat || seat.kind === 'tow');
@@ -2295,10 +2318,11 @@ export class RideView {
       moveTowards(this.eye, place(6.4 * this.standBack, 1.9), ease(6, dt));
       moveTowards(this.cameraTarget, place(0, 1), ease(10, dt));
     } else {
-      const back = (3.35 + this.ride.speed * 0.045) * this.standBack;
-      const height = (1.58 + this.ride.speed * 0.02) * this.standBack;
+      const wing = this.replayMoment ? this.replayMoment.wing : this.abilities.wing.active > 0;
+      const back = (3.35 + (wing ? 3 : 0) + this.ride.speed * 0.045) * this.standBack;
+      const height = (1.58 + (wing ? 1.25 : 0) + this.ride.speed * 0.02) * this.standBack;
       moveTowards(this.eye, place(-back, height), ease(4.6, dt));
-      moveTowards(this.cameraTarget, place(4.5, 1.05), ease(6, dt));
+      moveTowards(this.cameraTarget, place(4.5, wing ? 1.7 : 1.05), ease(6, dt));
     }
     this.keepCameraAboveSnow();
   }
@@ -2413,6 +2437,7 @@ export class RideView {
   }
 
   private updateAbilityHud(): void {
+    this.schoolEl.hidden = this.schoolDone || this.abilities.wing.active > 0;
     for (const key of ABILITY_KEYS) {
       const el = this.abilityEls[key];
       const slot = this.abilities[key];
@@ -2420,7 +2445,11 @@ export class RideView {
       let progress = 1;
       let active = false;
       let cooling = false;
-      if (slot.active > 0) {
+      if (key === 'wing' && slot.active > 0) {
+        active = true;
+        const { pitch, edge } = this.ride;
+        state = pitch > 0.3 ? 'Flare' : pitch < -0.3 ? 'Dive' : Math.abs(edge) > 0.3 ? 'Bank' : 'Glide';
+      } else if (slot.active > 0) {
         state = `${slot.active.toFixed(1)}s`;
         progress = slot.active / Math.max(0.01, slot.duration);
         active = true;
@@ -2430,6 +2459,7 @@ export class RideView {
         cooling = true;
       }
       el.button.classList.toggle('is-active', active);
+      if (key === 'wing') el.button.setAttribute('aria-pressed', String(active));
       el.button.classList.toggle('is-cooling', cooling);
       el.button.classList.toggle('is-idle', key !== 'wing' && !active && !cooling);
       el.state.textContent = state;
