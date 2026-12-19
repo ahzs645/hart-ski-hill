@@ -72,10 +72,17 @@ export interface TreeHit {
   bare: boolean;
 }
 
+/** Measured before a landing straightens the gear or slows the rider. */
+export interface Touchdown {
+  /** Speed into the surface and signed speed across the edges, in m/s. */
+  impact: number;
+  across: number;
+  airTime: number;
+}
+
 export type RideEvent =
   | { type: 'takeoff' }
-  /** `impact`: how fast the rider met the snow, m/s across it. */
-  | { type: 'land'; spinDeg: number; grabbed: boolean; switched: boolean; airTime: number; impact: number }
+  | ({ type: 'land'; spinDeg: number; grabbed: boolean; switched: boolean } & Touchdown)
   /** A pole touched at the change of edge on skis: the side of the turn it starts, -1 left, 1 right. */
   | { type: 'pole'; side: -1 | 1 }
   /** In among a tree's branches, on the side they are. */
@@ -85,7 +92,7 @@ export type RideEvent =
   | { type: 'pivot' }
   | { type: 'push' }
   | { type: 'bump'; cause: FallCause; tree?: TreeHit }
-  | { type: 'fall'; cause: FallCause; tree?: TreeHit }
+  | { type: 'fall'; cause: FallCause; tree?: TreeHit; touchdown?: Touchdown }
   | { type: 'up' };
 
 const G = 9.81;
@@ -497,8 +504,7 @@ export class Riding {
   }
 
   /** Splits the speed into along and across the gear (positive to its right). */
-  private split(): { fx: number; fz: number; along: number; aside: number } {
-    const axis = this.heading + this.slide * SLIDE_ANGLE;
+  private split(axis = this.heading + this.slide * SLIDE_ANGLE): { fx: number; fz: number; along: number; aside: number } {
     const fx = Math.sin(axis);
     const fz = Math.cos(axis);
     return { fx, fz, along: this.vx * fx + this.vz * fz, aside: -this.vx * fz + this.vz * fx };
@@ -585,7 +591,7 @@ export class Riding {
     const hit: TreeHit = { impact: into, side: clamp(right / d, -1, 1), bare: tree.bare };
     this.vx = this.vx * 0.35 + (dx / d) * 1.2;
     this.vz = this.vz * 0.35 + (dz / d) * 1.2;
-    if (this.grounded && into > 6 && this.tuning.falls) this.fall('tree', hit);
+    if (this.grounded && into > 6 && this.tuning.falls) this.fall('tree', { tree: hit });
     else this.events.push({ type: 'bump', cause: 'tree', tree: hit });
   }
 
@@ -661,6 +667,8 @@ export class Riding {
     const impact = (alongSlope - this.vy) / Math.hypot(1, slopeX, slopeZ);
     const halves = Math.round(this.spin / Math.PI);
     const off = this.spin - halves * Math.PI;
+    // A clean 180 is aligned, just like a straight landing. Use the same axis as the ensuing skid.
+    const touchdown = { impact, airTime: this.airTime, across: this.split(this.heading + off).aside };
     const grabbed = this.grabTime > 0.25;
     this.y = snow;
     this.vy = alongSlope;
@@ -669,7 +677,7 @@ export class Riding {
     this.spin = this.spinRate = this.grabTime = 0;
     if (halves % 2) this.backwards = !this.backwards;
     if (this.tuning.falls && this.speed > 2.5 && Math.abs(off) > GEAR[this.gear].landing) {
-      this.fall('landing');
+      this.fall('landing', { touchdown });
       return;
     }
     if (this.tuning.falls && impact > 12.5) {
@@ -688,8 +696,7 @@ export class Riding {
       spinDeg: Math.abs(halves) * 180,
       grabbed,
       switched: halves % 2 !== 0,
-      airTime: this.airTime,
-      impact,
+      ...touchdown,
     });
   }
 
@@ -758,7 +765,7 @@ export class Riding {
 
   // ---- falls ----
 
-  fall(cause: FallCause, tree?: TreeHit): void {
+  private fall(cause: FallCause, contact: { tree?: TreeHit; touchdown?: Touchdown } = {}): void {
     if (this.down > 0) return;
     if (!this.tuning.falls) {
       this.speed *= 0.5;
@@ -773,7 +780,7 @@ export class Riding {
     this.driving = false;
     this.slideWay = 0;
     this.speed *= 0.7;
-    this.events.push({ type: 'fall', cause, tree });
+    this.events.push({ type: 'fall', cause, ...contact });
   }
 
   private lyingInSnow(dt: number): void {

@@ -4,15 +4,15 @@
  */
 
 import type { LiftSeat, Point3 } from './rideRenderer';
-import type { TreeHit } from './riding';
+import type { Touchdown, TreeHit } from './riding';
 
 /** What the body has just felt, and how many seconds ago, for the figure to answer (`RiderPose`). */
 export interface Felt {
   airTime: number;
   airLeft: number;
   impact: number;
-  /** Duration of the last flight, for the landing sound in replay. */
-  flight?: number;
+  /** One sound per contact, including a sideways fall that has no successful landing pose. */
+  touchdown?: Touchdown;
   landed: number;
   pole: number;
   poled: number;

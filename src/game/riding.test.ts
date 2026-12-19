@@ -199,24 +199,34 @@ describe('riding', () => {
 
   it('falls when it lands sideways, gets up again, and can be told not to', () => {
     // Still turning when the snow comes, from jumps of every height.
-    const sideways = (falls: boolean) => {
+    const sideways = (falls: boolean, steer = 1) => {
       for (let up = 2; up < 5; up += 0.2) {
         const ride = rider('skis', slope(0.2), 10, { falls });
         ride.jump(up);
         const events: RideEvent[] = [];
         while (!ride.grounded) {
           const turned = Math.abs(ride.spin) % Math.PI;
-          events.push(...ride.step(1 / 60, { ...IDLE, steer: 1 }, { wing: false, suit: false }));
+          events.push(...ride.step(1 / 60, { ...IDLE, steer }, { wing: false, suit: false }));
           if (ride.grounded && turned > 1.1 && turned < 2) return { ride, events };
         }
       }
       throw new Error('no jump landed sideways');
     };
     const { ride, events } = sideways(true);
-    expect(events).toContainEqual({ type: 'fall', cause: 'landing' });
+    const fall = events.find(e => e.type === 'fall');
+    expect(fall?.cause).toBe('landing');
+    expect(types(events)).not.toContain('land');
+    expect(fall?.touchdown?.impact).toBeGreaterThan(0);
+    expect(fall?.touchdown?.airTime).toBeGreaterThan(0);
+    // The fall slows the rider. Keep the speed from just before it for the sound.
+    expect(Math.abs(fall!.touchdown!.across)).toBeGreaterThan(ride.speed);
+    const other = sideways(true, -1).events.find(e => e.type === 'fall');
+    expect(other?.touchdown?.across).toBeCloseTo(-fall!.touchdown!.across);
     expect(types(go(ride, 5))).toContain('up');
     expect(ride.down).toBe(0);
-    expect(types(sideways(false).events)).not.toContain('fall');
+    const saved = sideways(false).events;
+    expect(types(saved)).not.toContain('fall');
+    expect(saved.find(e => e.type === 'land')).toMatchObject(fall!.touchdown!);
   });
 
   it('catches an edge on a board thrown from a skid to the other edge, on hard snow at speed', () => {

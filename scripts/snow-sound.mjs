@@ -8,7 +8,7 @@ export async function checkSnowSound(page, check) {
     'the built instrument carries the Cold Smoke licence');
   const powder = await page.evaluate(async () => {
     const rate = 48000;
-    const ctx = new OfflineAudioContext(2, 5 * rate, rate);
+    const ctx = new OfflineAudioContext(2, 7 * rate, rate);
     const snow = new window.hartRide.audio.snow.constructor(ctx, false);
     await snow.loadPowder();
     snow.update({ run: true, speed: 15, airborne: true });
@@ -19,6 +19,8 @@ export async function checkSnowSound(page, check) {
       [2, () => snow.update({})],
       [3, () => snow.land(1, .2)],
       [4, () => snow.land(5, .8)],
+      [5, () => snow.land(5, .8, -14)],
+      [6, () => snow.land(5, .8, 14)],
     ];
     const stops = actions.map(([t]) => ctx.suspend(t));
     const rendered = ctx.startRendering();
@@ -28,15 +30,20 @@ export async function checkSnowSound(page, check) {
       await ctx.resume();
     }
     const audio = await rendered;
-    const rms = (start, end) => {
-      const samples = audio.getChannelData(0).subarray(Math.round(start * rate), Math.round(end * rate));
+    const rms = (start, end, channel = 0) => {
+      const samples = audio.getChannelData(channel).subarray(Math.round(start * rate), Math.round(end * rate));
       return Math.sqrt(samples.reduce((sum, a) => sum + a * a, 0) / samples.length);
     };
-    return { air: rms(.45, .75), off: rms(1, 1.2), snow: rms(1.6, 1.95), hop: rms(3, 3.4), drop: rms(4, 4.4) };
+    return {
+      air: rms(.45, .75), off: rms(1, 1.2), snow: rms(1.6, 1.95), hop: rms(3, 3.4), drop: rms(4, 4.4),
+      left: [rms(5, 5.4), rms(5, 5.4, 1)], right: [rms(6, 6.4), rms(6, 6.4, 1)],
+    };
   });
   check(powder.air > .001 && powder.off < .000001, 'wind off silences the airborne rush');
   check(powder.snow > .01 && powder.hop > .001 && powder.drop > 2 * powder.hop,
     'with wind off the glide and hop stay audible and a hard landing hits louder');
+  check(powder.left[0] > powder.right[0] && powder.right[1] > powder.left[1] && powder.left[0] > powder.hop,
+    'a sideways landing with wind off slides toward the corresponding ear');
   const dir = process.env.COLD_SMOKE_DIR;
   if (dir) {
     const source = (file) => readFileSync(join(dir, 'src', file), 'utf8');

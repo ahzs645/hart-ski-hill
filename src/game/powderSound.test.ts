@@ -29,6 +29,21 @@ describe('dynamic wind', () => {
 });
 
 describe('touchdown', () => {
+  it('softens the impact as the slide grows and follows its direction', () => {
+    const straight = landing(5, .7);
+    expect(landing(5, .7, 1)).toEqual(straight);
+    const skid = landing(5, .7, 6);
+    const left = landing(5, .7, -14);
+    expect(skid.slide).toBeGreaterThan(0);
+    expect(left.slide).toBeGreaterThan(skid.slide);
+    expect(left.weight).toBeLessThan(skid.weight);
+    expect(skid.weight).toBeLessThan(straight.weight);
+    expect(left.spray).toBeLessThan(straight.spray);
+    expect(left.pan).toBeLessThan(0);
+    expect(landing(5, .7, 14)).toEqual({ ...left, pan: -left.pan });
+    expect(landing(5, .7, -30)).toEqual(left);
+  });
+
   it('gives hard landings a deeper, louder crunch and keeps long soft landings light', () => {
     const hop = landing(1, .2);
     const soft = landing(1, .8);

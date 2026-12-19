@@ -11,6 +11,16 @@ const moment = (clock: number): Moment => ({
 });
 
 describe('the ride recorded', () => {
+  it('keeps the same sideways contact through slow motion even when the rider fell', () => {
+    const recording = new Recording();
+    const touchdown = { impact: 4, airTime: .8, across: -11 };
+    recording.add(0, () => ({ ...moment(0), grounded: false }));
+    for (const t of [0.1, 0.2]) recording.add(t, () => ({ ...moment(t), down: 1, felt: { ...FELT, touchdown } }));
+    expect(recording.at(.09)!.felt.touchdown).toBeUndefined();
+    expect(recording.at(.1)!.felt.touchdown).toBe(touchdown);
+    expect(recording.at(.15)!.felt.touchdown).toBe(touchdown);
+  });
+
   it('eases the wing pitch and keeps one contact per trunk strike', () => {
     const recording = new Recording();
     const tree = { impact: 12, side: -0.3, bare: false };

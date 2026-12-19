@@ -159,8 +159,8 @@ export class SnowSound {
     (this.samples ?? this.rig).pole(this.now);
   }
 
-  land(impact: number, airTime: number): void {
-    if (this.samples) this.samples.land(impact, airTime, this.now);
+  land(impact: number, airTime: number, across = 0): void {
+    if (this.samples) this.samples.land(impact, airTime, this.now, across);
     else this.rig.land(impact, this.now);
   }
 

@@ -26,13 +26,18 @@ export function windLevels(state: SoundFrame, cut: number) {
   };
 }
 
-export function landing(impact: number, airTime: number) {
+export function landing(impact: number, airTime: number, across = 0) {
   const force = sat(impact / 5);
   const flight = sat(airTime / .7);
+  // Ignore the small sideways drift on a clean touchdown. At speed, soften
+  // the initial crunch and let the snow moving across the edges carry the sound.
+  const slide = sat((Math.abs(across) - 2) / 12);
   return {
-    weight: .78 * force,
-    spray: .72 * force * (.45 + .55 * flight),
-    rate: 1.22 - .22 * force - .1 * sat((impact - 5) / 5),
+    weight: .78 * force * (1 - .32 * slide),
+    spray: .72 * force * (.45 + .55 * flight) * (1 - .55 * slide),
+    rate: 1.22 - .22 * force - .1 * sat((impact - 5) / 5) - .1 * slide,
+    slide,
+    pan: .26 * Math.sign(across) * slide,
   };
 }
 
@@ -95,10 +100,23 @@ export class PowderSound {
     source.start(t, start, end - start);
   }
 
-  land(impact: number, airTime: number, t: number): void {
-    const { weight, spray, rate } = landing(impact, airTime);
+  land(impact: number, airTime: number, t: number, across = 0): void {
+    const { weight, spray, rate, slide, pan } = landing(impact, airTime, across);
     this.play(clips.impact, t, weight, rate);
-    this.play(clips.scatter, t + .012, spray, rate, .05);
+    this.play(clips.scatter, t + .012, spray, rate, slide ? pan : .05);
+    if (!slide) return;
+
+    // Feather a short section of the recorded edge into the continuing glide.
+    const ctx = this.bus.context;
+    const source = new AudioBufferSourceNode(ctx, { buffer: this.buffer, playbackRate: .82 });
+    const volume = new GainNode(ctx, { gain: 0 });
+    const end = t + .19 + .35 * slide;
+    volume.gain.setValueAtTime(0, t);
+    volume.gain.linearRampToValueAtTime(.42 * slide, t + .035);
+    volume.gain.linearRampToValueAtTime(0, end);
+    source.connect(volume).connect(new StereoPannerNode(ctx, { pan })).connect(this.bus);
+    source.start(t, clips.edge[0]);
+    source.stop(end);
   }
 
   pushOff(strength: number, t: number): void {

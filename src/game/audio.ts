@@ -6,7 +6,7 @@
 
 import { prepareSnowSound, SnowSound } from './snowSound';
 import type { SoundFrame } from './coldSmokeSound';
-import type { TreeHit } from './riding';
+import type { Touchdown, TreeHit } from './riding';
 
 export class RideAudio {
   private ctx: AudioContext | null = null;
@@ -108,10 +108,11 @@ export class RideAudio {
     this.snow?.pushOff(strength);
   }
 
-  /** Meeting the snow at `impact` m/s. */
-  land(impact: number, airTime = 0): void {
-    // Cold Smoke leaves small bumps quiet, with half the impact for a short, hard hit.
-    if (airTime > 0.14 || impact > 1.6) this.snow?.land(impact * (airTime > 0.14 ? 1 : 0.5), airTime);
+  land({ impact, airTime, across }: Touchdown): void {
+    // Leave small bumps quiet, but keep the slide if the edges hit the snow sideways.
+    if (airTime > 0.14 || impact > 1.6 || Math.abs(across) > 2) {
+      this.snow?.land(impact * (airTime > 0.14 ? 1 : 0.5), airTime, across);
+    }
   }
 
   crash(side = 0): void {

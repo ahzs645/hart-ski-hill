@@ -1524,8 +1524,8 @@ export class RideView {
     switch (event.type) {
       case 'land': {
         this.abilities.wing.active = 0;
-        this.felt = { ...this.felt, impact: event.impact, flight: event.airTime, landed: 0 };
-        this.audio.land(event.impact, event.airTime);
+        this.felt = { ...this.felt, impact: event.impact, touchdown: event, landed: 0 };
+        this.audio.land(event);
         if (event.airTime > 0.3) this.thrown.land(event.impact, this.throwing());
         const tricks: string[] = [];
         let points = 0;
@@ -1569,6 +1569,9 @@ export class RideView {
         if (event.tree) {
           this.felt = { ...this.felt, tree: event.tree };
           this.audio.trunk(event.tree);
+        } else if (event.type === 'fall' && event.touchdown) {
+          this.felt = { ...this.felt, touchdown: event.touchdown };
+          this.audio.land(event.touchdown);
         } else this.audio.crash();
         if (event.type === 'fall') {
           this.abilities.wing.active = 0;
@@ -1903,8 +1906,8 @@ export class RideView {
   /** What the body felt between two moments of a replay, thrown up and heard again. */
   private relive(was: Felt, now: Felt): void {
     if (now.tree && now.tree !== was.tree) this.audio.trunk(now.tree);
+    if (now.touchdown && now.touchdown !== was.touchdown) this.audio.land(now.touchdown);
     if (now.landed < was.landed && now.impact > 0) {
-      this.audio.land(now.impact, now.flight);
       this.thrown.land(now.impact, this.throwing());
     }
     if (now.poled < was.poled) {
