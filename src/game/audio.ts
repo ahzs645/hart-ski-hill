@@ -15,6 +15,7 @@ export class RideAudio {
   private musicEl: HTMLAudioElement | null = null;
   private musicIndex = 0;
   private muted = false;
+  private wind = true;
   private paused = false;
   private away = false;
   private disposed = false;
@@ -26,6 +27,15 @@ export class RideAudio {
 
   get isMuted(): boolean {
     return this.muted;
+  }
+
+  get windEnabled(): boolean {
+    return this.wind;
+  }
+
+  setWind(enabled: boolean): void {
+    this.wind = enabled;
+    this.snow?.setWind(enabled);
   }
 
   /** Start or resume the sound. Call from a user gesture. */
@@ -101,7 +111,7 @@ export class RideAudio {
   /** Meeting the snow at `impact` m/s. */
   land(impact: number, airTime = 0): void {
     // Cold Smoke leaves small bumps quiet, with half the impact for a short, hard hit.
-    if (airTime > 0.14 || impact > 1.6) this.snow?.land(impact * (airTime > 0.14 ? 1 : 0.5));
+    if (airTime > 0.14 || impact > 1.6) this.snow?.land(impact * (airTime > 0.14 ? 1 : 0.5), airTime);
   }
 
   crash(side = 0): void {
@@ -189,7 +199,9 @@ export class RideAudio {
   // ---- Web Audio effects ----
 
   private buildGraph(ctx: AudioContext): void {
-    this.snow = new SnowSound(ctx, this.quiet);
+    this.snow = new SnowSound(ctx, this.quiet, this.wind);
+    // Keep the synthesized instrument on devices without an MP3 decoder.
+    void this.snow.loadPowder().catch(() => undefined);
 
     // Boost rumble.
     const boostSource = ctx.createBufferSource();

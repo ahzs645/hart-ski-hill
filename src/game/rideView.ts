@@ -75,7 +75,7 @@ export interface RideStartOptions {
   label?: string;
 }
 
-export type RideAction = 'respawn' | 'camera' | 'map' | 'gear' | 'lift' | 'replay' | 'photo' | 'lamp' | 'falls' | 'sound' | 'pause';
+export type RideAction = 'respawn' | 'camera' | 'map' | 'gear' | 'lift' | 'replay' | 'photo' | 'lamp' | 'falls' | 'sound' | 'wind' | 'pause';
 export type RideCommand = RideAction | 'wing' | ThumbButton;
 
 /** A host can supply native buttons. Steering and all game state stay with the rider. */
@@ -84,6 +84,7 @@ export interface RideControlState {
   camera: string;
   skis: boolean;
   sound: boolean;
+  wind: boolean;
   falls: boolean;
   lamp: boolean;
   lift: string;
@@ -296,6 +297,7 @@ export class RideView {
   private readonly lampLabel: HTMLElement;
   private readonly recIndicator: HTMLElement;
   private readonly soundLabel: HTMLElement;
+  private readonly windButton: HTMLButtonElement;
   private readonly fallsLabel: HTMLElement;
   private readonly brakeHelp: NodeListOf<HTMLElement>;
   private readonly liftButton: HTMLButtonElement;
@@ -538,6 +540,7 @@ export class RideView {
             <button type="button" class="ride-btn" data-action="camera">Camera · <span class="hud-camera-value">Chase camera</span></button>
             <button type="button" class="ride-btn" data-action="gear">Ride on · <span class="hud-gear-value">Snowboard</span></button>
             <button type="button" class="ride-btn" data-action="sound"><span class="sound-label">Sound</span></button>
+            <button type="button" class="ride-btn" data-action="wind" aria-label="Wind sound" aria-pressed="true">Wind · Dynamic</button>
             <button type="button" class="ride-btn" data-action="falls">Falls · <span class="falls-label">On</span></button>
             <button type="button" class="ride-btn" data-action="lamp">Headlamp · <span class="lamp-label">Off</span></button>
             <button type="button" class="ride-btn" data-action="replay">Replay</button>
@@ -613,6 +616,7 @@ export class RideView {
     );
     this.recIndicator = q<HTMLElement>('.ride-rec-indicator');
     this.soundLabel = q<HTMLElement>('.sound-label');
+    this.windButton = q<HTMLButtonElement>('[data-action="wind"]');
     this.fallsLabel = q<HTMLElement>('.falls-label');
     this.brakeHelp = this.root.querySelectorAll<HTMLElement>('.help-brake');
     this.liftButton = q<HTMLButtonElement>('.hud-lift-btn');
@@ -678,9 +682,10 @@ export class RideView {
     }
     this.setGear(gear);
     try {
+      if (localStorage.getItem('hart-ski-wind') === 'off') this.setWindSound(false);
       if (localStorage.getItem('hart-ski-falls') === 'off') this.setFalls(false);
     } catch {
-      // Private browsing: falls stay on.
+      // Keep the defaults when storage is unavailable.
     }
 
     try {
@@ -937,6 +942,7 @@ export class RideView {
       camera: CAMERA_NAMES[this.cameraMode],
       skis: this.ride.gear === 'skis',
       sound: !this.audio.isMuted,
+      wind: this.audio.windEnabled,
       falls: this.tuning.falls,
       lamp: this.lampOn,
       lift: this.liftButton.hidden ? '' : this.liftButton.textContent ?? '',
@@ -982,7 +988,14 @@ export class RideView {
           // The choice lasts for this visit only.
         }
       } else if (action === 'sound') this.toggleMute();
-      else if (action === 'pause') this.setPaused(!this.paused);
+      else if (action === 'wind') {
+        this.setWindSound(!this.audio.windEnabled);
+        try {
+          localStorage.setItem('hart-ski-wind', this.audio.windEnabled ? 'on' : 'off');
+        } catch {
+          // The choice lasts for this visit only.
+        }
+      } else if (action === 'pause') this.setPaused(!this.paused);
     }
     this.publishControls();
   }
@@ -1349,6 +1362,12 @@ export class RideView {
   private toggleTuner(): void {
     this.tunerPanel.hidden = !this.tunerPanel.hidden;
     this.showToast(this.tunerPanel.hidden ? 'Tuner closed' : 'Tuner — adjust physics live');
+  }
+
+  private setWindSound(enabled: boolean): void {
+    this.audio.setWind(enabled);
+    this.windButton.setAttribute('aria-pressed', String(enabled));
+    this.windButton.textContent = enabled ? 'Wind · Dynamic' : 'Wind · Off';
   }
 
   private toggleMute(): void {
@@ -2269,6 +2288,7 @@ export class RideView {
       speed: Math.hypot(ride.vx, ride.vy, ride.vz),
       wind: Math.hypot(ride.vx - this.breeze.x, ride.vy, ride.vz - this.breeze.z),
       contact,
+      airborne: !ride.grounded && !seat && !ride.rail && !this.replayMoment?.onRail,
       lat: lateral,
       skid: contact ? Math.max(ride.sideSlip, ride.plough * 0.6, ride.down > 0 ? 0.8 : 0) : 0,
       load: contact ? Math.hypot(ride.load, lateral) : 0,

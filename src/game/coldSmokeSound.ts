@@ -69,6 +69,8 @@ export interface SoundFrame {
   /** Speed over the surface, m/s. */
   speed: number;
   contact: boolean;
+  /** Off the ground in flight, excluding lifts and rails. */
+  airborne?: boolean;
   /** Lateral acceleration in g, positive on a right turn. */
   lat: number;
   /** Fraction of motion across the skis. */
@@ -937,6 +939,13 @@ export function build(ctx: BaseAudioContext, M: SoundMaterial, opt: { solo?: Tap
     pass,
     // PGMaps cues use the same compressor, volume and limiter.
     bus,
+    wind: wT.gain,
+    // Leave the cues and master mixer connected when the recordings take over.
+    detachMotion() {
+      wT.disconnect();
+      sT.disconnect();
+      qT.disconnect();
+    },
     hit,
     crunch: crG,
     sift: spG,

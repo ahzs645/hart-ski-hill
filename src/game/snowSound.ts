@@ -1,8 +1,9 @@
 /**
- * Cold Smoke supplies the entire instrument (coldSmokeSound.ts, MIT, Copyright (c) 2026 Huisky).
- * This file prepares its buffers and adds Hart's jump and tree cues on the same bus.
+ * The recorded snow, wind and tree cues share Cold Smoke's mixer and limiter
+ * (coldSmokeSound.ts, MIT, Copyright (c) 2026 Huisky). Its synthesis is the fallback.
  */
 import { build, LEVEL, material, type SoundFrame, type SoundMaterial } from './coldSmokeSound';
+import { decodePowder, PowderSound } from './powderSound';
 import type { TreeHit } from './riding';
 
 const TAU = Math.PI * 2;
@@ -103,12 +104,39 @@ export function prepareSnowSound(): void {
 export class SnowSound {
   private readonly material: Material;
   readonly rig: ReturnType<typeof build>;
+  private samples?: PowderSound;
+  private loading = false;
+  private windEnabled: boolean;
   private powder = 0;
 
-  constructor(private readonly ctx: BaseAudioContext, quiet: boolean) {
+  constructor(private readonly ctx: BaseAudioContext, quiet: boolean, wind = true) {
     this.material = buffers(ctx.sampleRate);
     this.rig = build(ctx, this.material.snow);
+    this.windEnabled = wind;
+    this.rig.wind.value = wind ? 1 : 0;
     this.rig.fade(quiet ? 0 : LEVEL, ctx.currentTime, 0.5);
+  }
+
+  async loadPowder(): Promise<void> {
+    // Don't briefly play the synthesized wind on the first key press.
+    this.loading = true;
+    try {
+      const buffer = await decodePowder(this.ctx);
+      if (this.ctx.state === 'closed') return;
+      this.samples = new PowderSound(this.rig.bus, buffer, this.windEnabled);
+      this.rig.detachMotion();
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  setWind(enabled: boolean): void {
+    this.windEnabled = enabled;
+    const gain = this.samples?.wind.gain ?? this.rig.wind;
+    const t = this.ctx.currentTime;
+    gain.cancelScheduledValues(t);
+    gain.setValueAtTime(gain.value, t);
+    gain.linearRampToValueAtTime(enabled ? 1 : 0, t + .035);
   }
 
   // Cold Smoke schedules each frame 12 ms ahead.
@@ -121,17 +149,19 @@ export class SnowSound {
   }
 
   update(frame: Partial<SoundFrame>): void {
+    if (this.loading) return;
     const state = { ...STILL, ...frame };
     this.powder = state.powder;
-    this.rig.update(state, this.now);
+    (this.samples ?? this.rig).update(state, this.now);
   }
 
   pole(): void {
-    this.rig.pole(this.now);
+    (this.samples ?? this.rig).pole(this.now);
   }
 
-  land(impact: number): void {
-    this.rig.land(impact, this.now);
+  land(impact: number, airTime: number): void {
+    if (this.samples) this.samples.land(impact, airTime, this.now);
+    else this.rig.land(impact, this.now);
   }
 
   knock(side: number): void {
@@ -154,6 +184,7 @@ export class SnowSound {
 
   /** Snow packs under the legs, then scatters as they straighten. */
   pushOff(strength: number): void {
+    if (this.samples) return this.samples.pushOff(strength, this.now);
     const t = this.now;
     const k = sat(strength);
     const lift = t + 0.07 * (1 + k);

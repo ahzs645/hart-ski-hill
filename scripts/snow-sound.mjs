@@ -6,6 +6,37 @@ export async function checkSnowSound(page, check) {
   const license = await page.evaluate(() => window.hartRide.audio.snow.rig.license);
   check(license.includes('Copyright (c) 2026 Huisky') && license.includes('Permission is hereby granted'),
     'the built instrument carries the Cold Smoke licence');
+  const powder = await page.evaluate(async () => {
+    const rate = 48000;
+    const ctx = new OfflineAudioContext(2, 5 * rate, rate);
+    const snow = new window.hartRide.audio.snow.constructor(ctx, false);
+    await snow.loadPowder();
+    snow.update({ run: true, speed: 15, airborne: true });
+    // Stop the offline clock between events and exercise the real controls.
+    const actions = [
+      [.8, () => snow.setWind(false)],
+      [1.25, () => snow.update({ run: true, speed: 15, contact: true })],
+      [2, () => snow.update({})],
+      [3, () => snow.land(1, .2)],
+      [4, () => snow.land(5, .8)],
+    ];
+    const stops = actions.map(([t]) => ctx.suspend(t));
+    const rendered = ctx.startRendering();
+    for (const [i, stop] of stops.entries()) {
+      await stop;
+      actions[i][1]();
+      await ctx.resume();
+    }
+    const audio = await rendered;
+    const rms = (start, end) => {
+      const samples = audio.getChannelData(0).subarray(Math.round(start * rate), Math.round(end * rate));
+      return Math.sqrt(samples.reduce((sum, a) => sum + a * a, 0) / samples.length);
+    };
+    return { air: rms(.45, .75), off: rms(1, 1.2), snow: rms(1.6, 1.95), hop: rms(3, 3.4), drop: rms(4, 4.4) };
+  });
+  check(powder.air > .001 && powder.off < .000001, 'wind off silences the airborne rush');
+  check(powder.snow > .01 && powder.hop > .001 && powder.drop > 2 * powder.hop,
+    'with wind off the glide and hop stay audible and a hard landing hits louder');
   const dir = process.env.COLD_SMOKE_DIR;
   if (dir) {
     const source = (file) => readFileSync(join(dir, 'src', file), 'utf8');

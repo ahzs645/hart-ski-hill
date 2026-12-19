@@ -2,6 +2,15 @@
 
 Parts of this project are ported from, or written after, another project under the MIT licence. Each file that holds such work says so at its top.
 
+## Soft powder recordings
+
+`src/game/powder.mp3` contains edited excerpts of four [CC0 recordings](https://creativecommons.org/publicdomain/zero/1.0/) from Freesound. The clips are filtered, layered and looped for the ride. Their file names below are the inputs to `scripts/powder-sound.py`.
+
+- `alpine.mp3` — [Alpine ski POV by Lydmakeren](https://freesound.org/people/Lydmakeren/sounds/567839/)
+- `glide.mp3` — [Snowboard Slide Loop 02 by Nox_Sound](https://freesound.org/people/Nox_Sound/sounds/612664/)
+- `crunch.mp3` — [Footsteps in Deep Snow by Kinoton](https://freesound.org/people/Kinoton/sounds/419708/)
+- `pines.mp3` — [Wind in pine trees by barkenov](https://freesound.org/people/barkenov/sounds/406819/)
+
 ## Cold Smoke
 
 https://github.com/huiskylabs/cold-smoke. Copyright (c) 2026 Huisky. MIT licence, in full below.

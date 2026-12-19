@@ -365,10 +365,10 @@ async function main() {
     await page.keyboard.down('KeyD');
     await page.waitForTimeout(500);
     const scrape = await page.evaluate(() => {
-      const { edge, edgePan, glide } = window.hartRide.audio.snow.rig;
-      return { edge: edge.value, pan: edgePan.value, glide: glide.value };
+      const { edge, glide } = window.hartRide.audio.snow.samples;
+      return { edge: edge.gain.value, pan: edge.pan.value, glide: glide.gain.value };
     });
-    check(scrape.edge > scrape.glide && scrape.pan < 0, 'a right turn brings the outside edge up over the glide without braking');
+    check(scrape.glide > 0 && scrape.edge > 0.02 && scrape.pan < 0, 'a right turn adds the outside edge to the powder glide without braking');
     await page.keyboard.up('KeyD');
     await page.keyboard.press('Space');
     await page.waitForTimeout(350);
