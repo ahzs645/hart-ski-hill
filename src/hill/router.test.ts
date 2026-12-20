@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { hillPlaces } from './places';
+import { loadPackage } from './package.fixture';
 import { loadHart } from './hart.fixture';
 import { SkiRouter, samplePolyline } from './router';
 
@@ -32,6 +34,26 @@ describe('Hart Highlands hill package', () => {
     const unnamed = hill.runs.find((r) => !r.name);
     expect(unnamed?.displayName).toMatch(/run \d+$/);
     expect(hill.lifts.every((l) => /^Drag lift \d+$/.test(l.displayName))).toBe(true);
+  });
+
+  it('retains the first summit and base samples in row order on both hills', () => {
+    const endpoints = (name: string) => hillPlaces(loadPackage(name)).slice(0, 2).map((place) => place.point);
+    expect(endpoints('hart-highlands')).toEqual([{ x: 62, z: 88 }, { x: 406, z: 332 }]);
+    expect(endpoints('revelstoke')).toEqual([{ x: 5092, z: 3104 }, { x: 284, z: 4028 }]);
+  });
+
+  it.each([0, 17, 45, 80])('keeps the same traverses in order within %i metres', (connectM) => {
+    const { nodes, edges } = new SkiRouter(hill, { connectM });
+    const expected: number[][] = [];
+    for (const a of nodes) {
+      for (const b of nodes) {
+        if (b.id <= a.id || !a.featureId || !b.featureId || a.featureId === b.featureId) continue;
+        if (Math.hypot(a.x - b.x, a.z - b.z) <= connectM) {
+          expected.push([a.id, b.id], [b.id, a.id]);
+        }
+      }
+    }
+    expect(edges.filter((e) => e.kind === 'skate').map((e) => [e.from, e.to])).toEqual(expected);
   });
 
   it('builds a connected router graph', () => {

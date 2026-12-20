@@ -12,16 +12,15 @@ export interface Place {
   point: Vec2;
 }
 
-function pointInPolygon(p: Vec2, ring: Vec2[]): boolean {
-  let inside = false;
+// All samples in a grid row share the same boundary intersections. Keep
+// the original even-odd test, including its strict comparison at an edge.
+function crossingsAt(z: number, ring: Vec2[]): number[] {
+  const xs: number[] = [];
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i];
-    const b = ring[j];
-    if (a.z > p.z !== b.z > p.z && p.x < ((b.x - a.x) * (p.z - a.z)) / (b.z - a.z) + a.x) {
-      inside = !inside;
-    }
+    const a = ring[i], b = ring[j];
+    if (a.z > z !== b.z > z) xs.push(((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x);
   }
-  return inside;
+  return xs.sort((a, b) => a - b);
 }
 
 /** Highest and lowest sampled ground point inside the hill boundary (or whole grid). */
@@ -32,42 +31,33 @@ function extremePoints(hill: Hill): { summit: Vec2; base: Vec2 } {
   let base: Vec2 = { ...summit };
   let max = -Infinity;
   let min = Infinity;
-  let found = false;
-
-  for (let row = 0; row < terrain.height; row++) {
-    for (let col = 0; col < terrain.width; col++) {
-      const point = { x: col * terrain.pixelSize, z: row * terrain.pixelSize };
-      if (ring.length >= 3 && !pointInPolygon(point, ring)) continue;
-      found = true;
-      const h = terrain.heights[row * terrain.width + col];
-      if (h > max) {
-        max = h;
-        summit = point;
-      }
-      if (h < min) {
-        min = h;
-        base = point;
-      }
-    }
-  }
-
-  if (!found) {
-    // Boundary may not align with the grid: fall back to an unconstrained scan.
+  const scan = (constrain: boolean) => {
     for (let row = 0; row < terrain.height; row++) {
+      const z = row * terrain.pixelSize;
+      const xs = constrain ? crossingsAt(z, ring) : [];
+      let next = 0;
       for (let col = 0; col < terrain.width; col++) {
+        const x = col * terrain.pixelSize;
+        if (constrain) {
+          while (next < xs.length && xs[next] <= x) next++;
+          if (next === xs.length) break;
+          if ((xs.length - next) % 2 === 0) continue;
+        }
         const h = terrain.heights[row * terrain.width + col];
-        const point = { x: col * terrain.pixelSize, z: row * terrain.pixelSize };
         if (h > max) {
           max = h;
-          summit = point;
+          summit = { x, z };
         }
         if (h < min) {
           min = h;
-          base = point;
+          base = { x, z };
         }
       }
     }
-  }
+  };
+  if (ring.length >= 3) scan(true);
+  // A missing boundary or one entirely off the grid uses the whole grid.
+  if (max === -Infinity) scan(false);
   return { summit, base };
 }
 

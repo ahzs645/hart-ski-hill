@@ -274,13 +274,35 @@ export class SkiRouter {
       }
     }
 
-    // Traverse connectors between different trails/lifts that pass close to each other.
-    for (let i = 0; i < this.nodes.length; i++) {
-      const a = this.nodes[i];
+    // A traverse fits in one cell or crosses into one of its eight neighbours.
+    // Retain node order for equal-cost paths and reproducible edge ids.
+    const side = Math.max(1, this.connectM);
+    const cells = new Map<string, GraphNode[]>();
+    for (const node of this.nodes) {
+      if (!node.featureId) continue;
+      const key = Math.floor(node.x / side) + ',' + Math.floor(node.z / side);
+      const bucket = cells.get(key);
+      if (bucket) bucket.push(node);
+      else cells.set(key, [node]);
+    }
+    for (const a of this.nodes) {
       if (!a.featureId) continue;
-      for (let j = i + 1; j < this.nodes.length; j++) {
-        const b = this.nodes[j];
-        if (!b.featureId || a.featureId === b.featureId) continue;
+      const i = a.id;
+      const x = Math.floor(a.x / side);
+      const z = Math.floor(a.z / side);
+      const candidates: GraphNode[] = [];
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = cells.get((x + dx) + ',' + (z + dz));
+          if (!bucket) continue;
+          for (const b of bucket) {
+            if (b.id > i && b.featureId !== a.featureId) candidates.push(b);
+          }
+        }
+      }
+      candidates.sort((a, b) => a.id - b.id);
+      for (const b of candidates) {
+        const j = b.id;
         const d = Math.hypot(a.x - b.x, a.z - b.z);
         if (d > this.connectM) continue;
         const timeS = Math.max(0.4, d / this.skateSpeed);
