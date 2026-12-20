@@ -22,7 +22,7 @@ import { mobilePixelRatio, RideQuality } from './rideQuality';
 import type { Gear } from './rider';
 import { escapeHtml, formatGap, formatTimer } from './rideText';
 import { browserTimes, placeDown, RunClock, type TimeStore } from './runTimes';
-import { FinishCard, writeTimes } from './timesBoard';
+import { FinishCard, timesRows, writeTimes } from './timesBoard';
 import {
   RIDE_CONDITIONS,
   RIDE_LAMP,
@@ -76,7 +76,14 @@ export interface RideStartOptions {
 }
 
 export type RideAction = 'respawn' | 'camera' | 'map' | 'gear' | 'lift' | 'replay' | 'photo' | 'lamp' | 'falls' | 'sound' | 'wind' | 'pause';
-export type RideCommand = RideAction | 'wing' | ThumbButton;
+export type RideCommand = RideAction | 'wing' | 'resume' | 'tuner' | ThumbButton;
+
+/** Hosts with their own pause sheet get a snapshot only when the ride stops. */
+export interface RidePause {
+  altitude: number;
+  drop: number;
+  times: { id: string; name: string; board: string | null; skis: string | null }[];
+}
 
 /** A host can supply native buttons. Steering and all game state stay with the rider. */
 export interface RideControlState {
@@ -98,6 +105,7 @@ export interface RideControlState {
 export interface RideCallbacks {
   onOpenMap: () => void;
   onControls?: (state: RideControlState) => void;
+  onPause?: (snapshot: RidePause | null) => void;
 }
 
 export interface RideViewOptions {
@@ -996,6 +1004,11 @@ export class RideView {
           // The choice lasts for this visit only.
         }
       } else if (action === 'pause') this.setPaused(!this.paused);
+      else if (action === 'resume') this.setPaused(false);
+      else if (action === 'tuner') {
+        this.tunerPanel.hidden = false;
+        this.setPaused(false, true);
+      }
     }
     this.publishControls();
   }
@@ -1044,8 +1057,7 @@ export class RideView {
 
     this.root.querySelector<HTMLButtonElement>('[data-tuner-open]')?.addEventListener('click', (event) => {
       event.stopPropagation();
-      this.tunerPanel.hidden = false;
-      this.setPaused(false, true);
+      this.command('tuner');
     });
 
     this.tunerInputs.forEach((input) => {
@@ -1075,7 +1087,7 @@ export class RideView {
     }
     this.paused = paused;
     this.audio.setPaused(paused || !this.active);
-    this.pauseEl.hidden = !paused;
+    this.pauseEl.hidden = !paused || !!this.callbacks.onPause;
     this.pauseButton.setAttribute('aria-label', paused ? 'Resume game' : 'Pause game');
     this.pauseButton.title = paused ? 'Resume (Esc)' : 'Pause (Esc)';
     this.pauseButton.classList.toggle('is-paused', paused);
@@ -1084,11 +1096,20 @@ export class RideView {
       this.jumpHeld = null;
       this.boosting = false;
       this.audio.setBoost(false);
-      if (!silent) this.showToast('Paused');
+      if (!silent && !this.callbacks.onPause) this.showToast('Paused');
     } else if (!silent) {
       this.picksUp = PICK_UP.from;
       this.showToast('Resumed');
     }
+    this.callbacks.onPause?.(paused ? {
+      altitude: Math.round(this.ride.y),
+      drop: Math.round(Math.max(0, this.maxDrop)),
+      times: timesRows(this.hill.runs, this.times).map(({ run, board, skis }) => ({
+        id: run.id, name: run.displayName,
+        board: board === null ? null : formatTimer(board),
+        skis: skis === null ? null : formatTimer(skis),
+      })),
+    } : null);
   }
 
   private readonly onRootGesture = (): void => {
