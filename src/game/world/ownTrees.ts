@@ -1,12 +1,12 @@
 /**
- * This project's own trees, built from a few numbers each: spruces with drooping boughs
- * in tiers, a narrow young spire and a bare birch. They need no files.
+ * This project's own trees, built from a few numbers each: conifers with drooping boughs in
+ * tiers (spruce, fir, pine, cedar, hemlock and a narrow young spire) and a bare birch. They need no files.
  */
 
 import * as THREE from 'three';
 
 export interface TreeModel {
-  id: 'spruce' | 'fir' | 'spire' | 'birch';
+  id: 'spruce' | 'fir' | 'pine' | 'cedar' | 'hemlock' | 'spire' | 'birch';
   /** Full detail, for trees near the rider. */
   geometry: THREE.BufferGeometry;
   /** A few faces, for all the others. */
@@ -77,16 +77,23 @@ interface ConiferShape {
   tiers: number;
   boughs: number;
   needles: Colour;
+  bark?: Colour;
+  /** How far the tips hang below where a spruce's would, in tiers. */
+  droop?: number;
+  /** How far the leader nods over to one side, metres. */
+  nodM?: number;
+  /** How much wider the foot of the trunk is than a spruce's. */
+  flare?: number;
 }
 
 const BARK: Colour = [0.075, 0.045, 0.03];
 const BIRCH: Colour = [0.42, 0.39, 0.36];
 
 function conifer(shape: ConiferShape, tiers: number, boughs: number, under: boolean): THREE.BufferGeometry {
-  const { heightM, spreadM, trunkM, needles } = shape;
+  const { heightM, spreadM, trunkM, needles, bark = BARK, droop = 0, nodM = 0, flare = 1 } = shape;
   const roll = dice(shape.seed);
   const faces = new Faces();
-  faces.limb([0, 0, 0], [0, heightM * 0.6, 0], heightM * 0.022, heightM * 0.008, under ? 6 : 3, BARK);
+  faces.limb([0, 0, 0], [0, heightM * 0.6, 0], heightM * 0.022 * flare, heightM * 0.008, under ? 6 : 3, bark);
   const dark: Colour = [needles[0] * 0.5, needles[1] * 0.5, needles[2] * 0.55];
   const step = (heightM - trunkM) / (tiers + 0.6);
   for (let t = 0; t < tiers; t++) {
@@ -100,11 +107,11 @@ function conifer(shape: ConiferShape, tiers: number, boughs: number, under: bool
       const angle = turn + ((i + (roll() - 0.5) * 0.35) / boughs) * Math.PI * 2;
       const long = reach * (0.82 + roll() * 0.3);
       const gap = turn + ((i + 0.5) / boughs) * Math.PI * 2;
-      const tip: Point = [Math.sin(angle) * long, base - step * (0.1 + roll() * 0.3), Math.cos(angle) * long];
+      const tip: Point = [Math.sin(angle) * long, base - step * (0.1 + droop + roll() * 0.3), Math.cos(angle) * long];
       const notch: Point = [Math.sin(gap) * reach * 0.6, base + step * 0.42, Math.cos(gap) * reach * 0.6];
       return { tip, notch };
     });
-    const top: Point = [0, peak, 0];
+    const top: Point = [t === tiers - 1 ? nodM : 0, peak, 0];
     const core: Point = [0, base + step * 0.5, 0];
     const load = 0.62 + roll() * 0.16;
     ring.forEach(({ tip, notch }, i) => {
@@ -143,14 +150,20 @@ function birch(heightM: number, seed: number, branches: number, sides: number): 
   return faces.geometry();
 }
 
-const CONIFERS: Record<'spruce' | 'fir' | 'spire', ConiferShape> = {
+const CONIFERS: Record<Exclude<TreeModel['id'], 'birch'>, ConiferShape> = {
   spruce: { seed: 7, heightM: 9.5, spreadM: 1.9, trunkM: 0.7, tiers: 9, boughs: 9, needles: [0.034, 0.072, 0.05] },
   fir: { seed: 41, heightM: 9.5, spreadM: 2.1, trunkM: 1.2, tiers: 7, boughs: 8, needles: [0.045, 0.078, 0.042] },
+  // Lodgepole pine: a long bare stem, slim beside its crown, which is short and thin.
+  pine: { seed: 27, heightM: 9.5, spreadM: 1.6, trunkM: 3.3, tiers: 6, boughs: 7, needles: [0.058, 0.08, 0.036], bark: [0.11, 0.066, 0.042], flare: 0.6 },
+  // Western redcedar: broad and full to the ground, its sprays hanging, on a flared red-brown trunk.
+  cedar: { seed: 58, heightM: 9.5, spreadM: 2.3, trunkM: 0.75, tiers: 8, boughs: 11, needles: [0.062, 0.088, 0.032], bark: [0.13, 0.06, 0.036], droop: 0.55, flare: 1.7 },
+  // Western hemlock: fine, open tiers and a leader that nods.
+  hemlock: { seed: 71, heightM: 9.5, spreadM: 1.9, trunkM: 1, tiers: 11, boughs: 7, needles: [0.036, 0.076, 0.062], droop: 0.25, nodM: 0.55 },
   spire: { seed: 93, heightM: 6, spreadM: 1.05, trunkM: 0.35, tiers: 7, boughs: 7, needles: [0.04, 0.085, 0.055] },
 };
 
 export function ownTrees(): TreeModel[] {
-  const conifers = (['spruce', 'fir', 'spire'] as const).map((id): TreeModel => {
+  const conifers = (['spruce', 'fir', 'pine', 'cedar', 'hemlock', 'spire'] as const).map((id): TreeModel => {
     const shape = CONIFERS[id];
     return { id, geometry: conifer(shape, shape.tiers, shape.boughs, true), farGeometry: conifer(shape, 4, 5, false) };
   });

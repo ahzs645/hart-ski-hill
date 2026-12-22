@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
+import type { TreeSpecies } from '../../hill/forestZones';
 import type { LiftInfo, Vec2 } from '../../hill/types';
 import type { HillTree, Land } from '../../terrain/surroundings';
 import { ownTrees, type TreeModel } from './ownTrees';
@@ -51,16 +52,29 @@ function createTreeMaterial(rider: { value: THREE.Vector3 }): THREE.MeshStandard
   return material;
 }
 
-/** Which tree stands where: mostly spruce and fir, young spires when short, some bare birch. */
-export function treeKind(heightM: number, roll: number): TreeModel['id'] {
-  if (roll < 0.085) return 'birch';
-  if (heightM < 7 && roll < 0.8) return 'spire';
-  if (roll < 0.5) return 'spruce';
-  return roll < 0.85 ? 'fir' : 'spire';
+/**
+ * The model each species is drawn with. Two have none of their own: Douglas-fir is drawn as the fir, and western larch
+ * as the pine, the nearest to its clear stem and high thin crown. Larch is bare in winter; it is drawn in needle, as
+ * the engines that also draw the ride show it.
+ */
+const MODEL_OF: Record<TreeSpecies, TreeModel['id']> = {
+  spruce: 'spruce',
+  fir: 'fir',
+  douglasFir: 'fir',
+  pine: 'pine',
+  westernLarch: 'pine',
+  westernRedcedar: 'cedar',
+  hemlock: 'hemlock',
+  birch: 'birch',
+};
+
+/** Which model a tree is drawn with: its species', or the young spire for any young conifer. */
+export function treeModel({ species, young }: Pick<HillTree, 'species' | 'young'>): TreeModel['id'] {
+  return young && species !== 'birch' ? 'spire' : MODEL_OF[species];
 }
 
-/** The throw of the dice for the `i`th tree of a hill: the same every time, so everything agrees on which are bare. */
-export const treeRoll = (tree: HillTree, i: number) => Math.abs(Math.sin(i * 91.7 + tree.x * 0.37) * 43758.5453) % 1;
+/** A throw of the dice for how the `i`th tree of a hill stands (its turn, lean and shade): the same every time. */
+const treeRoll = (tree: HillTree, i: number) => Math.abs(Math.sin(i * 91.7 + tree.x * 0.37) * 43758.5453) % 1;
 
 interface Stand {
   near: THREE.InstancedMesh;
@@ -96,7 +110,7 @@ export class Forest {
     const byKind = new Map<TreeModel['id'], { tree: HillTree; roll: number }[]>();
     trees.forEach((tree, i) => {
       const roll = treeRoll(tree, i);
-      const kind = treeKind(tree.heightM, roll);
+      const kind = treeModel(tree);
       const list = byKind.get(kind) ?? [];
       list.push({ tree, roll });
       byKind.set(kind, list);
@@ -249,7 +263,11 @@ export class Forest {
   }
 }
 
-/** The models are of 9 m trees and look coarse at 25 m, so height above 8 m is drawn at half. */
+/**
+ * The models are of 9 m trees and look coarse at 25 m, so height above 8 m is drawn at half. At the full height their
+ * boughs are the size of the rider and the trees shade whole runs. A picture that draws trees at their surveyed height
+ * says so (`RideRenderer.fullHeightTrees`), and the rider meets them at that height.
+ */
 const drawnHeight = (heightM: number) => Math.min(heightM, 8 + (heightM - 8) * 0.5);
 
 /** Trees are kept this far from a lift's line and its stations: a cabin hangs 3 m to the side of the line and is 2 m wide. */
@@ -282,7 +300,7 @@ export function clearTrees(hill: Hill): HillTree[] {
   });
 }
 
-/** The trees clear of the runs and lifts, at the height they are drawn (and hit) on the ride. */
+/** The trees clear of the runs and lifts, at the height the ride's own picture draws them (and the rider hits them there). */
 export function standingTrees(hill: Hill, surveyed = clearTrees(hill)): HillTree[] {
   return surveyed.map((tree) => {
     const heightM = drawnHeight(tree.heightM);

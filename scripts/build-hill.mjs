@@ -715,7 +715,7 @@ const hillJson = {
     stats: terrainStats,
   },
   boundary: { file: 'boundary.geojson' },
-  forest: { file: 'forest.geojson' },
+  forest: { file: 'forest.geojson', ...(config.forest?.zone ? { zone: config.forest.zone } : {}) },
   buildings: { file: 'buildings.geojson' },
   roads: { file: 'roads.geojson' },
   runs: { file: 'runs.geojson' },

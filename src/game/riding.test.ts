@@ -512,7 +512,7 @@ describe('flight', () => {
   it('meets a trunk below its crown without snapping to the ground and flies clear above it', () => {
     const pass = (height: number) => {
       const tree = { x: 0.2, z: 5, reach: 0.8, heightM: 10, bare: false };
-      const ride = rider('board', slope(0, { treeAt: (x, z, margin = 0) => Math.hypot(x - tree.x, z - tree.z) < tree.reach + margin ? tree : null }), 15);
+      const ride = rider('board', slope(0, { treeAt: (x, z, margin = 0, y = 500) => (y <= 500 + tree.heightM && Math.hypot(x - tree.x, z - tree.z) < tree.reach + margin ? tree : null) }), 15);
       ride.grounded = false;
       ride.y += height;
       const events = fly(ride, 0.6);

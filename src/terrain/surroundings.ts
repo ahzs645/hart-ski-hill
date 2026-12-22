@@ -1,6 +1,7 @@
 /** The land around a hill: coarse ground and canopy, single trees, houses and roads. */
 
 import type { Terrain } from './terrain';
+import type { TreeSpecies } from '../hill/forestZones';
 import type { NeighbourhoodData, SurroundingsMeta, TreesMeta } from '../hill/types';
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -67,19 +68,27 @@ export class Surroundings {
   }
 }
 
-export interface HillTree {
+/** A tree as the survey found it: its place, its height and its crown's radius. */
+export interface FoundTree {
   x: number;
   z: number;
   heightM: number;
   crownM: number;
 }
 
-export function decodeTrees(meta: TreesMeta, buffer: ArrayBuffer): HillTree[] {
+/** One of a hill's trees, with the species it is drawn as (`hill/forestZones.ts`), the same in every picture. */
+export interface HillTree extends FoundTree {
+  species: TreeSpecies;
+  /** Regeneration, its crown to the ground. */
+  young: boolean;
+}
+
+export function decodeTrees(meta: TreesMeta, buffer: ArrayBuffer): FoundTree[] {
   if (buffer.byteLength !== meta.count * TREE_BYTES) {
     throw new Error(`${meta.file} is ${buffer.byteLength} bytes, expected ${meta.count * TREE_BYTES}`);
   }
   const view = new DataView(buffer);
-  const trees: HillTree[] = [];
+  const trees: FoundTree[] = [];
   // Steps in a metre: 20 unless the package says otherwise (`unitM`).
   const steps = meta.unitM ? 1 / meta.unitM : 20;
   for (let i = 0; i < meta.count; i++) {

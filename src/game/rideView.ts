@@ -666,7 +666,8 @@ export class RideView {
     this.shapes = world.shapes;
     this.lifts = world.lifts;
     this.fields = fields;
-    this.ground = createRideGround(hill, world);
+    // Asked at every step: an engine that fails hands over to the ride's own picture where the rider is.
+    this.ground = createRideGround(hill, world, () => this.stage?.fullHeightTrees ?? false);
     this.ride = new Riding(this.ground, this.tuning);
     this.stage = (options.renderer ?? createRideStage)({
       canvas: this.canvas,
@@ -2288,8 +2289,7 @@ export class RideView {
     const turn = Math.atan2(Math.sin(this.headingWas - ride.heading), Math.cos(this.headingWas - ride.heading));
     this.headingWas = ride.heading;
     this.lateral += ((turn / Math.max(dt, 1e-3)) * ride.speed * (1 / 9.81) - this.lateral) * ease(12, dt);
-    const nearby = this.ground.treeAt(ride.pos.x, ride.pos.z, PASS_M);
-    const tree = nearby && (ride.grounded || ride.y <= this.ground.heightAt(nearby.x, nearby.z) + nearby.heightM) ? nearby : null;
+    const tree = this.ground.treeAt(ride.pos.x, ride.pos.z, PASS_M, ride.grounded ? undefined : ride.y);
     const dx = tree ? tree.x - ride.pos.x : 0;
     const dz = tree ? tree.z - ride.pos.z : 0;
     const away = Math.hypot(dx, dz);

@@ -5,6 +5,7 @@
  */
 
 export { difficultyStyle } from './hill/format';
+export { FOREST_ZONES, type ForestZone, type TreeSpecies } from './hill/forestZones';
 export { loadHill, type Hill } from './hill/loadHill';
 export { hillPlaces, rideAlongRoute, rideFromRun, type Place } from './hill/places';
 export { SkiRouter, type RouteStep, type SkiRoute } from './hill/router';

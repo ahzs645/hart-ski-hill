@@ -1,6 +1,7 @@
 /** Loads a hill package and turns it into the in-memory Hill model. */
 
 import { aerialwayLabel, difficultyLabel, difficultyStyle } from './format';
+import { DEFAULT_ZONE, FOREST_ZONES, placeRoll, sizeClass, treeSpecies, type SpeciesShare } from './forestZones';
 import { HillProjection } from './projection';
 import { Terrain } from '../terrain/terrain';
 import { decodeTrees, Land, Surroundings, type HillTree } from '../terrain/surroundings';
@@ -29,6 +30,8 @@ export interface Hill {
   /** The hill and the land around it as one surface. */
   land: Land;
   trees: HillTree[];
+  /** What its forest's trees of a height are, as shares: for woods drawn where no single tree is given. */
+  speciesAt: (heightM: number) => readonly SpeciesShare[];
   neighbourhood: NeighbourhoodData | null;
   projection: HillProjection;
   runs: RunInfo[];
@@ -108,7 +111,11 @@ export function buildHill(bundle: HillRawBundle): Hill {
     meta.surroundings && bundle.surroundingsBuffer
       ? new Surroundings(meta.surroundings, bundle.surroundingsBuffer, meta.terrain.baseElevation)
       : null;
-  const trees = meta.trees && bundle.treesBuffer ? decodeTrees(meta.trees, bundle.treesBuffer) : [];
+  const forestZone = meta.forest?.zone ?? DEFAULT_ZONE;
+  if (!(forestZone in FOREST_ZONES)) throw new Error(`${meta.id} names a forest zone there is no table for: ${forestZone}`);
+  const trees: HillTree[] = meta.trees && bundle.treesBuffer
+    ? decodeTrees(meta.trees, bundle.treesBuffer).map((tree) => ({ ...tree, ...treeSpecies(forestZone, tree.heightM, placeRoll(tree.x, tree.z)) }))
+    : [];
 
   const runOrdinals = new Map<string, number>();
   const runs: RunInfo[] = [];
@@ -290,6 +297,7 @@ export function buildHill(bundle: HillRawBundle): Hill {
     terrain,
     land: new Land(terrain, around),
     trees,
+    speciesAt: (heightM) => sizeClass(forestZone, heightM).species,
     neighbourhood: (bundle.neighbourhood as NeighbourhoodData | null | undefined) ?? null,
     projection,
     runs,

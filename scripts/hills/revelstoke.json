@@ -18,6 +18,7 @@
   "terrain": { "pixelM": 4, "marginM": 150 },
   "surroundings": { "spanM": 15360, "cellM": 32, "canopyCellM": 8 },
   "trees": { "spanM": 7680, "unitM": 0.125, "cellM": 2, "most": 400000 },
+  "forest": { "zone": "ICH" },
   "attribution": [
     {
       "id": "osm",

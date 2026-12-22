@@ -56,7 +56,8 @@
     "file": "boundary.geojson"
   },
   "forest": {
-    "file": "forest.geojson"
+    "file": "forest.geojson",
+    "zone": "ICH"
   },
   "buildings": {
     "file": "buildings.geojson"

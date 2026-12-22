@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { treeKind } from './forest';
+import { FOREST_ZONES } from '../../hill/forestZones';
+import { treeModel } from './forest';
 import { ownTrees } from './ownTrees';
 
 describe('ownTrees', () => {
@@ -23,9 +24,41 @@ describe('ownTrees', () => {
     expect([...a.geometry.getAttribute('position').array]).toEqual([...b.geometry.getAttribute('position').array]);
   });
 
-  it('gives short trees a young shape and keeps birches rare', () => {
-    const rolls = Array.from({ length: 1000 }, (_, i) => i / 1000);
-    expect(rolls.filter((r) => treeKind(5, r) === 'spire').length).toBeGreaterThan(600);
-    expect(rolls.filter((r) => treeKind(15, r) === 'birch')).toHaveLength(85);
+  it('gives a cedar, a hemlock and a pine shapes that hold at any width', () => {
+    // Every model is stretched to its tree's height and crown, so what tells them apart is in proportion.
+    const shape = (id: string) => {
+      const { geometry } = ownTrees().find((model) => model.id === id)!;
+      const position = geometry.getAttribute('position');
+      const snow = geometry.getAttribute('aSnow');
+      let [crown, trunk, green, top, tip] = [0, 0, Infinity, 0, 0];
+      for (let i = 0; i < position.count; i++) {
+        const [x, y, z] = [position.getX(i), position.getY(i), position.getZ(i)];
+        if (snow.getY(i) > 0) [crown, green] = [Math.max(crown, Math.hypot(x, z)), Math.min(green, y)];
+        else if (y === 0) trunk = Math.max(trunk, Math.hypot(x, z));
+        if (y > top) [top, tip] = [y, Math.hypot(x, z)];
+      }
+      return { trunk: trunk / crown, green: green / top, tip };
+    };
+    const spruce = shape('spruce');
+    expect(shape('pine').green).toBeGreaterThan(0.25);
+    expect(spruce.green).toBeLessThan(0.1);
+    expect(shape('cedar').trunk).toBeGreaterThan(spruce.trunk * 1.2);
+    expect(shape('pine').trunk).toBeLessThan(spruce.trunk);
+    expect(spruce.tip).toBeLessThan(0.01);
+    expect(shape('hemlock').tip).toBeGreaterThan(0.3);
+  });
+});
+
+describe('treeModel', () => {
+  it('has a model that is built for every species a zone names, a spire for a young conifer', () => {
+    const built = new Set(ownTrees().map(({ id }) => id));
+    for (const { young = false, species } of Object.values(FOREST_ZONES).flat()) {
+      for (const [id] of species) {
+        const model = treeModel({ species: id, young });
+        expect(built).toContain(model);
+        expect(model === 'spire', id).toBe(young);
+        expect(model === 'birch', id).toBe(id === 'birch');
+      }
+    }
   });
 });

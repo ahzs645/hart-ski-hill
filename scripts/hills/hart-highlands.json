@@ -27,6 +27,7 @@
   "terrain": { "pixelM": 2, "marginM": 60 },
   "surroundings": { "spanM": 5760, "cellM": 16, "canopyCellM": 4 },
   "trees": { "spanM": 2400 },
+  "forest": { "zone": "SBS" },
   "attribution": [
     {
       "id": "osm",

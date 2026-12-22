@@ -6,7 +6,7 @@ import { RideLight } from './light';
 
 describe('changing detail during a ride', () => {
   it('reuses the same tree meshes and updates their detail even when standing still', () => {
-    const trees = [15, 80, 300, 1100].map((x) => ({ x, z: 0, heightM: 9, crownM: 3 }));
+    const trees = [15, 80, 300, 1100].map((x) => ({ x, z: 0, heightM: 9, crownM: 3, species: 'spruce' as const, young: false }));
     const forest = new Forest(trees, loadHart().land, { nearM: 70, farM: 900 }, 1500);
     const meshes = forest.group.children.filter((part) => part instanceof InstancedMesh);
     function counts() {

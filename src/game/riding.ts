@@ -33,8 +33,11 @@ export interface RideGround {
   slopeAt(x: number, z: number): { slopeX: number; slopeZ: number };
   surfaceAt(x: number, z: number): Surface;
   clamp(p: Vec2): Vec2;
-  /** The nearest tree the rider is inside of, or within `margin` metres of, if any. */
-  treeAt(x: number, z: number, margin?: number): { x: number; z: number; reach: number; heightM: number; bare: boolean } | null;
+  /**
+   * The nearest tree the rider is inside of, or within `margin` metres of, if any, as tall as the picture shows it. With
+   * a height `y` (feet, in the air), only one whose top reaches that high, with the reach it has there.
+   */
+  treeAt(x: number, z: number, margin?: number, y?: number): { x: number; z: number; reach: number; heightM: number; bare: boolean } | null;
   rails: Rail[];
 }
 
@@ -550,9 +553,8 @@ export class Riding {
   }
 
   private hitTree(dt: number): void {
-    const tree = this.ground.treeAt(this.pos.x, this.pos.z, BOUGHS_M);
+    const tree = this.ground.treeAt(this.pos.x, this.pos.z, BOUGHS_M, this.grounded ? undefined : this.y);
     if (!tree) return;
-    if (!this.grounded && this.y > this.ground.heightAt(tree.x, tree.z) + tree.heightM) return;
     const dx = this.pos.x - tree.x;
     const dz = this.pos.z - tree.z;
     const d = Math.max(1e-3, Math.hypot(dx, dz));

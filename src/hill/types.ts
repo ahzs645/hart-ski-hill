@@ -1,5 +1,7 @@
 /** Shared data types for a hill package (hill.json + terrain + GeoJSON). */
 
+import type { ForestZone } from './forestZones';
+
 export interface LonLat {
   lon: number;
   lat: number;
@@ -139,7 +141,8 @@ export interface HillMeta {
   center: LonLat;
   terrain: TerrainMeta;
   boundary: { file: string };
-  forest?: { file: string };
+  /** The woods' outlines, and the zone that says what species the hill's trees are (`hill/forestZones.ts`; `SBS` without one). */
+  forest?: { file: string; zone?: ForestZone };
   buildings?: { file: string };
   roads?: { file: string };
   runs: { file: string };

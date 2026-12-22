@@ -102,9 +102,9 @@ export interface RideWorld {
   fields: RunFields;
   /** Jumps and moguls: snow shaped on top of the ground. */
   shapes: SnowShape[];
-  /** The same clear trees at their surveyed height, for a host renderer. */
+  /** The same clear trees, in the same order, at their surveyed height, for a host renderer. */
   surveyedTrees: HillTree[];
-  /** The trees clear of the runs and lifts, at the height they are drawn and hit. */
+  /** The trees clear of the runs and lifts, at the height the ride's own picture draws them. */
   trees: HillTree[];
   rails: Rail[];
   /** The lifts, as worked out from the map: where they stand, and what moves along them at a moment of the clock. */
@@ -212,6 +212,11 @@ export interface RideRendererSetup {
 export interface RideRenderer {
   /** Keep the rider at the start while an asynchronous renderer draws the first frame. */
   readonly waiting?: boolean;
+  /**
+   * Whether this picture draws `RideWorld.surveyedTrees`, not the lower `RideWorld.trees`: the rider in the air is
+   * stopped by a tree up to the top that is seen. Read at every step, so it may change if one picture takes over from another.
+   */
+  readonly fullHeightTrees?: boolean;
   /** The canvas a clip is recorded from, or null when the picture is not on one in this page. */
   readonly canvas: HTMLCanvasElement | null;
   setGear(gear: Gear): void;
