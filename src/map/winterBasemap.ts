@@ -112,6 +112,8 @@ function crown(dark: string, light: string): HTMLCanvasElement {
 class WinterBasemap {
   private readonly grounds: Ground[] = [];
   private readonly contours: { path: Path2D; index: boolean }[] = [];
+  /** Traces the contours when first drawn: a third of the work, and the ride's minimap has none. */
+  private trace: (() => void) | null = null;
   private readonly roads: { path: Path2D; width: number }[] = [];
   private readonly houses = new Path2D();
   /** North to south, so a nearer tree stands in front of the one behind it. */
@@ -193,7 +195,7 @@ class WinterBasemap {
       }
     }
     ctx.putImageData(image, 0, 0);
-    if (fine) this.traceContours(heights, cols, rows, x, z, cell);
+    if (fine) this.trace = () => this.traceContours(heights, cols, rows, x, z, cell);
     return { canvas, x: x - cell / 2, z: z - cell / 2, width: cols * cell, height: rows * cell };
   }
 
@@ -242,6 +244,8 @@ class WinterBasemap {
     for (const g of this.grounds) ctx.drawImage(g.canvas, g.x, g.z, g.width, g.height);
 
     if (options.standing && scale > 0.5) {
+      this.trace?.();
+      this.trace = null;
       for (const { path, index } of this.contours) {
         ctx.strokeStyle = index ? 'rgba(74, 108, 160, 0.42)' : 'rgba(74, 108, 160, 0.2)';
         ctx.lineWidth = (index ? 1.1 : 0.8) / scale;

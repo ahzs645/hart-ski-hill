@@ -10,6 +10,7 @@ import type { Hill } from '../../hill/loadHill';
 import { SEAM_M, type HillTree } from '../../terrain/surroundings';
 import type { Terrain } from '../../terrain/terrain';
 import type { Atmosphere } from './atmosphere';
+import { cutMesh } from './cells';
 import { PALETTE, SUN_DIR } from './light';
 import type { RunField } from './runField';
 import { createSnowMaterial } from './snowMaterial';
@@ -34,6 +35,9 @@ export const TILE_DETAIL: readonly { withinM: number; step: number }[] = [
 const TILE_BUDGET_MS = 1.5;
 /** Tile meshes kept made beyond those in use, so turning back makes none again. */
 const TILE_CACHE = 400;
+/** The cells the small hill's ground, and the collar and the land past any hill, are cut into (`cutMesh`). */
+const GROUND_CELL_M = 160;
+const LAND_CELL_M = 1400;
 const SNOWY_FOREST = new THREE.Color('#8d97a6');
 
 function hash(x: number, z: number): number {
@@ -85,8 +89,17 @@ function paintGround(
   ctx.fillRect(0, 0, size, size);
   ctx.fillStyle = 'rgba(120, 122, 150, 0.2)';
   for (const tree of trees) {
+    const x = (tree.x - origin.x) * scale;
+    const y = (tree.z - origin.y) * scale;
+    const radius = tree.crownM * 1.3 * scale;
+    if (radius < 0.75) {
+      // A mountain's crowns are smaller than a pixel here: a square of the same area is the same shade, and far quicker.
+      const side = radius * Math.sqrt(Math.PI);
+      ctx.fillRect(x - side / 2, y - side / 2, side, side);
+      continue;
+    }
     ctx.beginPath();
-    ctx.arc((tree.x - origin.x) * scale, (tree.z - origin.y) * scale, tree.crownM * 1.3 * scale, 0, Math.PI * 2);
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.lineJoin = ctx.lineCap = 'round';
@@ -457,7 +470,7 @@ export function createGround(
         }
       }
     }
-    group.add(toMesh(inner, material, 'terrain'));
+    group.add(...cutMesh(toMesh(inner, material, 'terrain'), GROUND_CELL_M));
   } else {
     tiles = new TerrainTiles(terrain, land, material);
     tiles.follow(start?.x ?? terrain.localWidth / 2, start?.z ?? terrain.localHeight / 2, true);
@@ -508,7 +521,7 @@ export function createGround(
       collar.indices.push(near + i, near + j, far + i, near + j, far + j, far + i);
     }
   });
-  group.add(toMesh(collar, material, 'terrain-collar'));
+  group.add(...cutMesh(toMesh(collar, material, 'terrain-collar'), LAND_CELL_M));
 
   // The land beyond. Past the mapped trees, the canopy itself is the surface.
   const outer = empty();
@@ -531,7 +544,7 @@ export function createGround(
       if (!hidden) quad(outer, d - grid - 1, d - grid, d - 1, d);
     }
   }
-  group.add(toMesh(outer, material, 'surroundings'));
+  group.add(...cutMesh(toMesh(outer, material, 'surroundings'), LAND_CELL_M));
 
   // Haze-coloured land from the edge of the data to the horizon.
   const rim = empty();

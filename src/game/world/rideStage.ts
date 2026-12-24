@@ -18,6 +18,7 @@ import {
   type RideViewpoint,
 } from '../rideRenderer';
 import { Atmosphere } from './atmosphere';
+import { cutAllInstances } from './cells';
 import { Forest } from './forest';
 import { createFurniture } from './furniture';
 import { createGround, type RideGroundMesh } from './ground';
@@ -39,6 +40,9 @@ import { createHouses, createRunFurniture, houseFootprints } from './village';
 const CHEST_M = 0.9;
 /** How far the sun moves before the long shadows are baked for it again: about half a degree, two minutes of a real day. */
 const BAKE_AGAIN = 0.008;
+
+/** The marker poles of a mountain are drawn by cells of this side, those in view only. */
+const POLE_CELL_M = 350;
 
 /** A lift's rope is never drawn thinner than this, pixels. */
 const ROPE_PX = 1.25;
@@ -106,6 +110,8 @@ export class RideStage implements RideRenderer {
       atmosphere: this.atmosphere,
     });
     this.moving = new MovingLifts(world.lifts);
+    const alongRuns = createRunFurniture(hill);
+    cutAllInstances(alongRuns, POLE_CELL_M);
     this.scene.add(
       this.sky,
       this.stars.points,
@@ -114,7 +120,7 @@ export class RideStage implements RideRenderer {
       createHouses(houseFootprints(hill), hill.land),
       createLifts(hill, world.lifts, this.ropeLeast),
       this.moving.group,
-      createRunFurniture(hill),
+      alongRuns,
       createFurniture(hill, world),
       this.rider.group,
       this.spray.points,
@@ -228,6 +234,7 @@ export class RideStage implements RideRenderer {
     this.groundAt.set(rider.x, rider.z);
     this.forest.update(rider.x, rider.z);
     this.forest.keepInSight(this.camera, riderInView ? this.chest.set(rider.x, rider.y + CHEST_M, rider.z) : null);
+    this.forest.cull(this.camera);
     const now = performance.now();
     this.precipitation.update(this.camera.position, this.lastDraw ? Math.min(0.1, (now - this.lastDraw) / 1000) : 0, this.wind);
     this.lastDraw = now;

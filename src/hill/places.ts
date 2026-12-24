@@ -97,7 +97,16 @@ export function rideFromRun(run: RunInfo): RideStartOptions {
   };
 }
 
-/** A ride along a planned route. */
+/**
+ * A ride along a planned route, facing the way it goes. It starts at the route's first run or lift: the
+ * point asked for can be in the woods beside them (the highest ground of a hill often is), and what lies
+ * between is a skate, where a rider left alone slides back.
+ */
 export function rideAlongRoute(route: SkiRoute, label: string): RideStartOptions {
-  return { route, start: route.requestedStart, label };
+  const first = route.steps.find((step) => step.kind === 'run' || step.kind === 'lift');
+  const line = first?.geometry ?? route.geometry;
+  const start = line[0] ?? route.requestedStart;
+  // A line can repeat its first point.
+  const next = line.find((p) => Math.hypot(p.x - start.x, p.z - start.z) > 1);
+  return { route, start: { ...start }, label, ...(next && { heading: headingAlong([start, next]) }) };
 }

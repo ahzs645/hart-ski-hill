@@ -14,12 +14,15 @@ import { groomingOf } from '../hill/grooming';
 import { RideAudio } from './audio';
 import { RideControls, type ThumbButton, type ThumbPhase } from './controls';
 import { LiftRide } from './liftRide';
+import { mapWindow, type MapWindow } from './minimapWindow';
+import { firstRun } from './firstRun';
 import { PhotoBar, pictureOf, saveFile } from './photoBar';
 import { PhotoCamera } from './photoCamera';
 import { besideTheRun, Recording, type Felt, type Moment } from './recording';
 import { ReplayBar, REPLAY_RATES } from './replayBar';
 import { mobilePixelRatio, RideQuality } from './rideQuality';
 import type { Gear } from './rider';
+import { SCHOOL_ORDER, schoolTip, stoodFor, type SchoolStep } from './rideSchool';
 import { escapeHtml, formatGap, formatTimer } from './rideText';
 import { browserTimes, placeDown, RunClock, type TimeStore } from './runTimes';
 import { FinishCard, timesRows, writeTimes } from './timesBoard';
@@ -67,7 +70,7 @@ export type {
 } from './rideRenderer';
 
 export interface RideStartOptions {
-  /** Spawn point in local metres. Defaults to the top of the longest easy run. */
+  /** Spawn point in local metres. Defaults to the top of the hill's first run (`firstRun.ts`). */
   start?: Vec2;
   heading?: number;
   runId?: string;
@@ -106,6 +109,8 @@ export interface RideCallbacks {
   onOpenMap: () => void;
   onControls?: (state: RideControlState) => void;
   onPause?: (snapshot: RidePause | null) => void;
+  /** Takes the photo mode's picture where a page cannot save a file, as inside an app. Without it the browser saves it. */
+  onPicture?: (picture: Blob, name: string) => void;
 }
 
 export interface RideViewOptions {
@@ -147,7 +152,6 @@ const PICTURE_WIDE_PX = 3840;
 /** A trunk closer than this going by is heard, metres. */
 const PASS_M = 5;
 type AbilityKey = 'wing' | 'suit' | 'drink';
-type SchoolStep = 'steer' | 'jump' | 'tuck';
 
 interface AbilitySlot {
   active: number;
@@ -198,13 +202,6 @@ const SPIN_POINTS: Record<number, number> = { 180: 150, 360: 300, 540: 500, 720:
 const LIFT_NEAR_M = 25;
 /** The L key takes the nearest lift whose line is this near. */
 const LIFT_REACH_M = 70;
-
-const SCHOOL_ORDER: SchoolStep[] = ['steer', 'jump', 'tuck'];
-const SCHOOL_CONTENT: Record<SchoolStep, { title: string; keys: string; touch: string }> = {
-  steer: { title: 'Steer', keys: 'A / D or ← / →', touch: 'drag your left thumb' },
-  jump: { title: 'Jump', keys: 'tap Space or hold and release', touch: 'tap Jump or hold and release' },
-  tuck: { title: 'Tuck', keys: 'hold W; S brakes', touch: 'push your thumb up; down brakes' },
-};
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
@@ -265,7 +262,7 @@ export class RideView {
   private lastTrack: { x: number; z: number; heading: number } | null = null;
   private readonly quality: RideQuality;
   private pixelRatio = 1;
-  private minimapStill: HTMLCanvasElement | null = null;
+  private minimapStill: { canvas: HTMLCanvasElement; part: MapWindow } | null = null;
   private readonly ground: RideGround;
   private readonly shapes: SnowShape[];
   private readonly lifts: LiftLine[];
@@ -396,6 +393,8 @@ export class RideView {
   private schoolHideTimer = 0;
   private paused = false;
   private readonly schoolSteps: Record<SchoolStep, boolean> = { steer: false, jump: false, tuck: false };
+  /** How long the rider has stood still, seconds. */
+  private stood = 0;
   private spawn: { x: number; z: number; heading: number; label: string } = {
     x: 0,
     z: 0,
@@ -840,15 +839,7 @@ export class RideView {
     }
 
     if (!spawn) {
-      let chosenRun = options.runId ? this.hill.runs.find((r) => r.id === options.runId) : undefined;
-      if (!chosenRun) {
-        chosenRun = this.hill.runs.find((r) => (r.name ?? '').toLowerCase() === 'terrain park');
-      }
-      if (!chosenRun) {
-        const easy = this.hill.runs.filter((r) => r.difficulty === 'easy');
-        const pool = easy.length > 0 ? easy : this.hill.runs;
-        chosenRun = pool.reduce((best, r) => (r.lengthM > best.lengthM ? r : best), pool[0]);
-      }
+      const chosenRun = this.hill.runs.find((r) => r.id === options.runId) ?? firstRun(this.hill);
       if (chosenRun) {
         const a = chosenRun.local[0];
         const b = chosenRun.local[1] ?? chosenRun.local[chosenRun.local.length - 1];
@@ -906,6 +897,7 @@ export class RideView {
       this.schoolSteps.steer = false;
       this.schoolSteps.jump = false;
       this.schoolSteps.tuck = false;
+      this.stood = 0;
       this.updateSchoolUi();
     }
     this.currentRun = this.spawn.label || '';
@@ -1355,7 +1347,12 @@ export class RideView {
     }
     const at = new Date();
     const two = (n: number) => String(n).padStart(2, '0');
-    saveFile(blob, `${this.hill.meta.id}-${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.png`);
+    const name = `${this.hill.meta.id}-${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.png`;
+    if (this.callbacks.onPicture) {
+      this.callbacks.onPicture(blob, name);
+      return;
+    }
+    saveFile(blob, name);
     this.showToast('Picture saved');
   }
 
@@ -1436,13 +1433,12 @@ export class RideView {
     for (const step of SCHOOL_ORDER) {
       if (this.schoolSteps[step]) done += 1;
     }
-    const activeStep = SCHOOL_ORDER.find((step) => !this.schoolSteps[step]) ?? SCHOOL_ORDER[SCHOOL_ORDER.length - 1];
     const segments = this.root.querySelectorAll<HTMLElement>('.school-progress-bar i');
     segments.forEach((segment, index) => {
       segment.classList.toggle('is-done', index < done);
       segment.classList.toggle('is-active', index === done && done < 3);
     });
-    const content = SCHOOL_CONTENT[activeStep];
+    const content = schoolTip(this.schoolSteps, this.stood);
     this.schoolTitle.textContent = content.title;
     this.schoolDetail.textContent = this.touch ? content.touch : content.keys;
   }
@@ -2106,6 +2102,11 @@ export class RideView {
       if (input.steer !== 0) this.markSchoolStep('steer');
       if (input.tuck) this.markSchoolStep('tuck');
     }
+    if (!this.schoolDone) {
+      const tip = schoolTip(this.schoolSteps, this.stood);
+      this.stood = stoodFor(this.stood, dt, ride.speed, ride.grounded && ride.down === 0 && !input.brake);
+      if (schoolTip(this.schoolSteps, this.stood) !== tip) this.updateSchoolUi();
+    }
 
     // Boost meter (the energy drink keeps it topped up).
     const drinkActive = this.abilities.drink.active > 0;
@@ -2581,28 +2582,27 @@ export class RideView {
     }
   }
 
-  private buildMinimapStill(scale: number, dpr: number): HTMLCanvasElement | null {
-    const { localWidth, localHeight } = this.hill.terrain;
-    const width = (localWidth + MINIMAP_MARGIN_M * 2) * scale;
-    const height = (localHeight + MINIMAP_MARGIN_M * 2) * scale;
+  /** The part of the hill's map in `part`, exactly as it is in the map drawn whole. */
+  private buildMinimapStill(scale: number, dpr: number, part: MapWindow): HTMLCanvasElement | null {
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(width * dpr);
-    canvas.height = Math.ceil(height * dpr);
+    canvas.width = part.width;
+    canvas.height = part.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.scale(dpr, dpr);
+    const margin = MINIMAP_MARGIN_M * scale;
     this.mapRenderer.render(
       ctx,
-      width,
-      height,
-      { scale, offsetX: MINIMAP_MARGIN_M * scale, offsetY: MINIMAP_MARGIN_M * scale },
+      part.width / dpr,
+      part.height / dpr,
+      { scale, offsetX: margin - part.x / dpr, offsetY: margin - part.y / dpr },
       { ...DEFAULT_LAYER_STATE, showLabels: false, showBoundary: false, showScale: false, standingTrees: false },
       { route: this.route },
     );
     return canvas;
   }
 
-  /** The map is drawn once, then only turned and moved: the way ahead is always up. */
+  /** The map is drawn once (a large hill's a window at a time), then only turned and moved: the way ahead is always up. */
   private drawMinimap(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const px = Math.round(MINIMAP_PX * dpr);
@@ -2611,10 +2611,24 @@ export class RideView {
       this.minimapStill = null;
     }
     const scale = MINIMAP_PX / MINIMAP_SPAN_M;
-    this.minimapStill ??= this.buildMinimapStill(scale, dpr);
+    const { pos, heading } = this.ride;
+    const { localWidth, localHeight } = this.hill.terrain;
+    const part = mapWindow(
+      {
+        width: Math.ceil((localWidth + MINIMAP_MARGIN_M * 2) * scale * dpr),
+        height: Math.ceil((localHeight + MINIMAP_MARGIN_M * 2) * scale * dpr),
+      },
+      this.minimapStill?.part ?? null,
+      (pos.x + MINIMAP_MARGIN_M) * scale * dpr,
+      (pos.z + MINIMAP_MARGIN_M) * scale * dpr,
+      Math.hypot(0.5, MINIMAP_RIDER_Y) * px,
+    );
+    if (this.minimapStill?.part !== part) {
+      const canvas = this.buildMinimapStill(scale, dpr, part);
+      this.minimapStill = canvas && { canvas, part };
+    }
     if (!this.minimapStill) return;
     const ctx = this.minimapCtx;
-    const { pos, heading } = this.ride;
     const turn = heading - Math.PI;
     const riderX = MINIMAP_PX / 2;
     const riderY = MINIMAP_PX * MINIMAP_RIDER_Y;
@@ -2625,11 +2639,11 @@ export class RideView {
     ctx.translate(riderX, riderY);
     ctx.rotate(turn);
     ctx.drawImage(
-      this.minimapStill,
-      -(pos.x + MINIMAP_MARGIN_M) * scale,
-      -(pos.z + MINIMAP_MARGIN_M) * scale,
-      this.minimapStill.width / dpr,
-      this.minimapStill.height / dpr,
+      this.minimapStill.canvas,
+      part.x / dpr - (pos.x + MINIMAP_MARGIN_M) * scale,
+      part.y / dpr - (pos.z + MINIMAP_MARGIN_M) * scale,
+      part.width / dpr,
+      part.height / dpr,
     );
     // Where the best time down this run was by now.
     const best = this.replayMode ? null : this.runClock.underWay(this.ride.gear);

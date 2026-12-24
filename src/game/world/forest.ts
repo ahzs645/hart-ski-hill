@@ -5,6 +5,10 @@
  * `FAR_MOST` could stand in reach at once (a large hill), those past `THIN_PAST_M` are
  * drawn thinned, evenly, by one share worked out for the whole hill, and the kinds of
  * tree are brought up to date one a frame.
+ *
+ * The coarse trees of each kind lie in one buffer in order of where they stand round the rider: those within
+ * `RING_M`, then `WEDGES` slices of the rest. Each slice is a mesh of its own, and `cull` hides those the camera does
+ * not see, which on a phone held upright is most of them.
  */
 
 import * as THREE from 'three';
@@ -23,6 +27,11 @@ export const CELL_M = 128;
 export const FAR_MOST = 80_000;
 /** Within this, every tree in reach is drawn. */
 export const THIN_PAST_M = 500;
+/** The coarse trees nearer than this are always drawn; those past it by the slice they stand in. */
+const RING_M = 160;
+const WEDGES = 12;
+/** Room for a crown past the slice its trunk stands in. */
+const CROWN_M = 8;
 
 function createTreeMaterial(rider: { value: THREE.Vector3 }): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
@@ -78,7 +87,12 @@ const treeRoll = (tree: HillTree, i: number) => Math.abs(Math.sin(i * 91.7 + tre
 
 interface Stand {
   near: THREE.InstancedMesh;
-  far: THREE.InstancedMesh;
+  /** The ring round the rider, then the slices past it. */
+  far: Slice[];
+  farMatrices: THREE.InstancedInterleavedBuffer;
+  farTints: THREE.InstancedInterleavedBuffer;
+  /** The model's height, metres. */
+  tallM: number;
   x: Float32Array;
   z: Float32Array;
   rolls: Float32Array;
@@ -87,6 +101,28 @@ interface Stand {
   /** The trees of each cell, by `cellKey`, and those of them drawn when thinned. */
   cells: Map<number, number[]>;
   thinned: Map<number, number[]>;
+}
+
+interface Slice {
+  mesh: THREE.InstancedMesh;
+  /** The corners of the ground it covers, at the lowest and highest its trees reach. None: always drawn. */
+  corners: THREE.Vector3[];
+}
+
+/** Which slice of the coarse trees one stands in, `dx`, `dz` from the rider: 0 for the ring round them. */
+export function sliceOf(dx: number, dz: number): number {
+  if (dx * dx + dz * dz < RING_M * RING_M) return 0;
+  return 1 + (Math.floor(((Math.atan2(dz, dx) + Math.PI) / (Math.PI * 2)) * WEDGES) % WEDGES);
+}
+
+/** The ground of a slice about (x, z), out to `farM`: four corners round everything in it. */
+export function sliceCorners(slice: number, x: number, z: number, farM: number): [number, number][] {
+  const from = ((slice - 1) / WEDGES) * Math.PI * 2 - Math.PI;
+  const step = (Math.PI * 2) / WEDGES;
+  // Past the arc, so the straight line between the outer corners is clear of it.
+  const out = farM / Math.cos(step / 2);
+  const inside = RING_M;
+  return [from, from + step].flatMap((a): [number, number][] => [inside * Math.cos(step / 2), out].map((reach) => [x + Math.cos(a) * reach, z + Math.sin(a) * reach]));
 }
 
 export class Forest {
@@ -100,6 +136,8 @@ export class Forest {
   private lastZ = Infinity;
   /** The share of trees past `THIN_PAST_M` drawn: 1 unless the hill has more in reach than `FAR_MOST`. */
   readonly share: number;
+  private readonly frustum = new THREE.Frustum();
+  private readonly toView = new THREE.Matrix4();
   /** Kinds still to bring up to date since the rider last moved far enough, one a frame. */
   private pending: Stand[] = [];
 
@@ -149,7 +187,10 @@ export class Forest {
       const far = this.share < 1 ? Math.min(n, Math.ceil((FAR_MOST * 1.25 * n) / trees.length)) : n;
       const stand: Stand = {
         near: new THREE.InstancedMesh(model.geometry, material, this.share < 1 ? Math.min(n, 12_000) : n),
-        far: new THREE.InstancedMesh(model.farGeometry, material, far),
+        far: Array.from({ length: WEDGES + 1 }, () => ({ mesh: new THREE.InstancedMesh(model.farGeometry, material, 0), corners: [] })),
+        farMatrices: new THREE.InstancedInterleavedBuffer(new Float32Array(far * 16), 16).setUsage(THREE.DynamicDrawUsage),
+        farTints: new THREE.InstancedInterleavedBuffer(new Float32Array(far * 3), 3).setUsage(THREE.DynamicDrawUsage),
+        tallM: modelHeight,
         x: new Float32Array(n),
         z: new Float32Array(n),
         rolls: new Float32Array(n),
@@ -183,10 +224,11 @@ export class Forest {
           else stand.thinned.set(key, [i]);
         }
       });
-      for (const mesh of [stand.near, stand.far]) {
-        mesh.setColorAt(0, tint);
-        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
+      stand.near.setColorAt(0, tint);
+      stand.near.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      stand.near.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+      stand.far.forEach(({ mesh }) => place(mesh, stand, 0, 0));
+      for (const mesh of [stand.near, ...stand.far.map((slice) => slice.mesh)]) {
         mesh.frustumCulled = false;
         mesh.receiveShadow = true;
         mesh.name = `tree-${model.id}`;
@@ -210,6 +252,18 @@ export class Forest {
     camera.updateMatrixWorld();
     if (target) this.rider.value.copy(target).applyMatrix4(camera.matrixWorldInverse);
     else this.rider.value.set(0, 0, 0);
+  }
+
+  /** Hides the slices of coarse trees that `camera` does not see. For each picture, after `update`. */
+  cull(camera: THREE.Camera): void {
+    this.frustum.setFromProjectionMatrix(this.toView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const { far } of this.stands) {
+      for (const { mesh, corners } of far) {
+        // Out of sight when every corner is past one same side of the view.
+        const hidden = corners.length > 0 && this.frustum.planes.some((plane) => corners.every((corner) => plane.distanceToPoint(corner) < -CROWN_M));
+        mesh.visible = mesh.count > 0 && !hidden;
+      }
+    }
   }
 
   /** The cells in reach of (x, z), nearest first, with their distance: past `THIN_PAST_M`, their thinned trees. */
@@ -239,28 +293,71 @@ export class Forest {
     // A thinned (large) hill does one kind a frame; a small one all of them at once, as it always has.
     const now = this.share < 1 ? this.pending.splice(0, 1) : this.pending.splice(0);
     for (const s of now) {
+      const nearMatrices = s.near.instanceMatrix.array as Float32Array;
+      const nearTints = s.near.instanceColor!.array as Float32Array;
+      const slices: number[][] = s.far.map(() => []);
+      const most = s.farMatrices.count;
       let near = 0;
       let far = 0;
       for (const { trees } of this.cellsInReach(s, this.lastX, this.lastZ)) {
         for (const i of trees) {
-          const d = Math.hypot(s.x[i] - this.lastX, s.z[i] - this.lastZ);
+          const dx = s.x[i] - this.lastX;
+          const dz = s.z[i] - this.lastZ;
+          const d = Math.hypot(dx, dz);
           if (d > this.farM) continue;
-          const isNear = d < this.nearM;
-          if (!isNear && d >= THIN_PAST_M && s.rolls[i] >= this.share) continue;
-          const mesh = isNear ? s.near : s.far;
-          if ((isNear ? near : far) >= mesh.instanceMatrix.count) continue;
-          const slot = isNear ? near++ : far++;
-          (mesh.instanceMatrix.array as Float32Array).set(s.matrices.subarray(i * 16, i * 16 + 16), slot * 16);
-          (mesh.instanceColor!.array as Float32Array).set(s.tints.subarray(i * 3, i * 3 + 3), slot * 3);
+          if (d < this.nearM) {
+            if (near >= s.near.instanceMatrix.count) continue;
+            nearMatrices.set(s.matrices.subarray(i * 16, i * 16 + 16), near * 16);
+            nearTints.set(s.tints.subarray(i * 3, i * 3 + 3), near * 3);
+            near++;
+          } else if (far < most && (d < THIN_PAST_M || s.rolls[i] < this.share)) {
+            slices[sliceOf(dx, dz)].push(i);
+            far++;
+          }
         }
       }
-      for (const [mesh, count] of [[s.near, near], [s.far, far]] as const) {
-        mesh.count = count;
-        mesh.instanceMatrix.needsUpdate = true;
-        mesh.instanceColor!.needsUpdate = true;
-      }
+      s.near.count = near;
+      send(s.near.instanceMatrix, near * 16);
+      send(s.near.instanceColor!, near * 3);
+      const matrices = s.farMatrices.array as Float32Array;
+      const tints = s.farTints.array as Float32Array;
+      let slot = 0;
+      s.far.forEach((slice, k) => {
+        const first = slot;
+        let low = Infinity;
+        let high = -Infinity;
+        for (const i of slices[k]) {
+          matrices.set(s.matrices.subarray(i * 16, i * 16 + 16), slot * 16);
+          tints.set(s.tints.subarray(i * 3, i * 3 + 3), slot * 3);
+          // The foot of the tree, and its top: the model's height by its upright scale.
+          low = Math.min(low, s.matrices[i * 16 + 13]);
+          high = Math.max(high, s.matrices[i * 16 + 13] + s.matrices[i * 16 + 5] * s.tallM);
+          slot++;
+        }
+        place(slice.mesh, s, first, slot - first);
+        slice.corners =
+          k && slot > first
+            ? sliceCorners(k, this.lastX, this.lastZ, this.farM).flatMap(([x, z]) => [new THREE.Vector3(x, low, z), new THREE.Vector3(x, high, z)])
+            : [];
+      });
+      send(s.farMatrices, slot * 16);
+      send(s.farTints, slot * 3);
     }
   }
+}
+
+/** Points a slice's mesh at its trees in the stand's buffers. New attributes: three.js reads an old one's offset once. */
+function place(mesh: THREE.InstancedMesh, { farMatrices, farTints }: Stand, first: number, count: number): void {
+  mesh.instanceMatrix = new THREE.InterleavedBufferAttribute(farMatrices, 16, first * 16) as unknown as THREE.InstancedBufferAttribute;
+  mesh.instanceColor = new THREE.InterleavedBufferAttribute(farTints, 3, first * 3) as unknown as THREE.InstancedBufferAttribute;
+  mesh.count = count;
+}
+
+/** Sends the first `used` numbers of a buffer to the graphics card, not its empty room. */
+function send(buffer: THREE.BufferAttribute | THREE.InterleavedBuffer, used: number): void {
+  buffer.clearUpdateRanges();
+  buffer.addUpdateRange(0, used);
+  buffer.needsUpdate = true;
 }
 
 /**
