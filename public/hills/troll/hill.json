@@ -1,0 +1,148 @@
+{
+  "format": 1,
+  "id": "troll",
+  "name": "Troll Resort",
+  "shortName": "Troll",
+  "region": "Quesnel, British Columbia, Canada",
+  "operator": null,
+  "website": "https://www.trollresort.com/",
+  "wikidata": null,
+  "center": {
+    "lon": -121.9450112,
+    "lat": 53.0765549
+  },
+  "terrain": {
+    "file": "terrain.bin",
+    "width": 801,
+    "height": 736,
+    "encoding": "int16-decimetres",
+    "baseElevation": 969,
+    "pixelSize": 4,
+    "utm": {
+      "zone": 10,
+      "northern": true,
+      "west": 569178,
+      "north": 5882814
+    },
+    "bounds": {
+      "west": -121.967651,
+      "south": 53.0634485,
+      "east": -121.9192447,
+      "north": 53.0902966
+    },
+    "stats": {
+      "minElevation": 1008.6,
+      "maxElevation": 1525,
+      "reliefM": 516.4,
+      "meanElevation": 1262.8,
+      "gridMinElevation": 969,
+      "gridMaxElevation": 1527.9,
+      "areaM2": 4757162.9,
+      "areaHa": 475.72,
+      "areaAcres": 1175.5,
+      "meanSlopeDeg": 16.2,
+      "steepestSlopeDegP95": 24.4,
+      "maxSlopeDeg": 34.9,
+      "gridWidth": 801,
+      "gridHeight": 736,
+      "gridSpacingM": 4,
+      "gridExtentM": {
+        "width": 3200,
+        "height": 2940
+      }
+    }
+  },
+  "boundary": {
+    "file": "boundary.geojson",
+    "approximate": true
+  },
+  "forest": {
+    "file": "forest.geojson",
+    "zone": "SBS"
+  },
+  "buildings": {
+    "file": "buildings.geojson"
+  },
+  "roads": {
+    "file": "roads.geojson"
+  },
+  "runs": {
+    "file": "runs.geojson"
+  },
+  "lifts": {
+    "file": "lifts.geojson"
+  },
+  "stats": {
+    "runs": 39,
+    "runsByDifficulty": {
+      "easy": 5,
+      "intermediate": 11,
+      "advanced": 22,
+      "expert": 0,
+      "other": 1
+    },
+    "lifts": 4,
+    "liftsByType": {
+      "t-bar": 4
+    },
+    "totalPisteM": 34039.8,
+    "totalPisteKm": 34.04,
+    "totalLiftM": 4452.7,
+    "longestRunM": 2973.7,
+    "longestRunOsmWayId": 372269276,
+    "maxLiftRiseM": 445.2,
+    "verticalDropM": 516.4,
+    "summitElevation": 1525,
+    "baseElevation": 1008.6,
+    "areaHa": 475.72,
+    "areaAcres": 1175.5
+  },
+  "attribution": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap contributors",
+      "data": "Runs, lifts, roads, buildings and approximate model extent derived from the trail network",
+      "licence": "Open Database License (ODbL) 1.0",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "chmv2",
+      "name": "Meta and World Resources Institute (WRI), 2026",
+      "data": "Canopy cover and tree positions and heights estimated from CHMv2, accessed 27 December 2026. Source imagery © 2016 Vantor.",
+      "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+      "url": "https://registry.opendata.aws/dataforgood-fb-forestsv2/"
+    },
+    {
+      "id": "mrdem",
+      "name": "Natural Resources Canada MRDEM 30 m",
+      "data": "Terrain and surrounding ground",
+      "licence": "Open Government Licence - Canada",
+      "url": "https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da"
+    }
+  ],
+  "sources": {
+    "osm": "OpenStreetMap around Troll Resort (site 5535543). The model extent encloses mapped pistes and lifts, not a patrol boundary. Blue excluded per https://www.trollresort.com/about. Black has no mapped descent.",
+    "dem": "NRCan MRDEM 30 m ground interpolated to a 4 m simulation grid in NAD83 / UTM zone 10N (EPSG:26910)"
+  },
+  "surroundings": {
+    "file": "surroundings.bin",
+    "grid": 384,
+    "cellM": 16,
+    "x": -1472.0,
+    "z": -1602.0
+  },
+  "trees": {
+    "file": "trees.bin",
+    "count": 167016,
+    "x": -960.0,
+    "z": -1090.0,
+    "spanM": 5120,
+    "unitM": 0.1,
+    "cellM": 2,
+    "found": 167016,
+    "most": 320000
+  },
+  "neighbourhood": {
+    "file": "neighbourhood.json"
+  }
+}

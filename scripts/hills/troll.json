@@ -1,0 +1,44 @@
+{
+  "id": "troll",
+  "name": "Troll Resort",
+  "shortName": "Troll",
+  "region": "Quesnel, British Columbia, Canada",
+  "website": "https://www.trollresort.com/",
+  "out": "public/hills/troll",
+  "osm": {
+    "bbox": { "west": -121.987, "south": 53.04, "east": -121.902, "north": 53.104 },
+    "excludeWays": [101303271],
+    "extentMarginM": 65,
+    "source": "OpenStreetMap around Troll Resort (site 5535543). The model extent encloses mapped pistes and lifts, not a patrol boundary. Blue excluded per https://www.trollresort.com/about. Black has no mapped descent."
+  },
+  "projection": { "utmZone": 10, "northern": true },
+  "dem": {
+    "from": "mrdem",
+    "resolutionM": 4,
+    "bbox": { "west": -121.972, "south": 53.061, "east": -121.915, "north": 53.092 },
+    "source": "NRCan MRDEM 30 m ground interpolated to a 4 m simulation grid in NAD83 / UTM zone 10N (EPSG:26910)"
+  },
+  "terrain": { "pixelM": 4, "marginM": 180 },
+  "surroundings": { "spanM": 6144, "cellM": 16, "canopyCellM": 4 },
+  "trees": {
+    "spanM": 5120, "unitM": 0.1, "cellM": 2, "most": 320000,
+    "canopy": "https://dataforgood-fb-data.s3.amazonaws.com/forests/v2/global/dinov3_global_chm_v2_ml3/chm/0212102303.tif"
+  },
+  "forest": { "zone": "SBS" },
+  "attribution": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap contributors",
+      "data": "Runs, lifts, roads, buildings and approximate model extent derived from the trail network",
+      "licence": "Open Database License (ODbL) 1.0",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "chmv2",
+      "name": "Meta and World Resources Institute (WRI), 2026",
+      "data": "Canopy cover and tree positions and heights estimated from CHMv2, accessed 27 December 2026. Source imagery © 2016 Vantor.",
+      "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+      "url": "https://registry.opendata.aws/dataforgood-fb-forestsv2/"
+    }
+  ]
+}

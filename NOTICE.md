@@ -2,6 +2,12 @@
 
 Parts of this project are ported from, or written after, another project under the MIT licence. Each file that holds such work says so at its top.
 
+## Troll Resort data
+
+- Runs, lifts, roads and buildings © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under ODbL 1.0. The model outline is derived from the trails.
+- Terrain from Natural Resources Canada’s [MRDEM](https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da), Open Government Licence – Canada.
+- Meta and World Resources Institute, 2026. [Version 2 High Resolution Canopy Height Maps (CHMv2)](https://registry.opendata.aws/dataforgood-fb-forestsv2/), accessed 27 December 2026. Source imagery © 2016 Vantor. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Resampled and processed into canopy cover and estimated treetops.
+
 ## Soft powder recordings
 
 `src/game/powder.mp3` contains edited excerpts of four [CC0 recordings](https://creativecommons.org/publicdomain/zero/1.0/) from Freesound. The clips are filtered, layered and looped for the ride. Their file names below are the inputs to `scripts/powder-sound.py`.

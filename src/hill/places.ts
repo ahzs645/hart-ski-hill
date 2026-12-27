@@ -23,8 +23,15 @@ function crossingsAt(z: number, ring: Vec2[]): number[] {
   return xs.sort((a, b) => a - b);
 }
 
-/** Highest and lowest sampled ground point inside the hill boundary (or whole grid). */
+/** Summit and base from the hill boundary, or from the lifts for an estimated footprint. */
 function extremePoints(hill: Hill): { summit: Vec2; base: Vec2 } {
+  // A buffer around the trails can reach lower ground beside a lift, off the
+  // route network. Use the actual loading and unloading points in that case.
+  if (hill.meta.boundary.approximate && hill.lifts.length) {
+    const top = hill.lifts.reduce((a, b) => a.endElevation >= b.endElevation ? a : b);
+    const bottom = hill.lifts.reduce((a, b) => a.startElevation <= b.startElevation ? a : b);
+    return { summit: top.local[top.local.length - 1], base: bottom.local[0] };
+  }
   const { terrain, boundary } = hill;
   const ring = boundary?.local ?? [];
   let summit: Vec2 = { x: terrain.localWidth / 2, z: terrain.localHeight / 2 };

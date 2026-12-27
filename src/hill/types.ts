@@ -107,7 +107,7 @@ export interface SurroundingsMeta {
   noLidar?: Record<string, number>;
 }
 
-/** Single trees found in the LiDAR canopy. */
+/** Single trees detected in a canopy height raster. */
 export interface TreesMeta {
   file: string;
   count: number;
@@ -140,7 +140,7 @@ export interface HillMeta {
   wikidata?: string | null;
   center: LonLat;
   terrain: TerrainMeta;
-  boundary: { file: string };
+  boundary: { file: string; approximate?: boolean };
   /** The woods' outlines, and the zone that says what species the hill's trees are (`hill/forestZones.ts`; `SBS` without one). */
   forest?: { file: string; zone?: ForestZone };
   buildings?: { file: string };

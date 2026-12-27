@@ -197,12 +197,16 @@ for (const el of osm.elements) {
     nodes.set(el.id, [el.lon, el.lat]);
   }
 }
-const ways = osm.elements.filter((el) => el.type === 'way' && Array.isArray(el.nodes));
+const excluded = new Set(config.osm.excludeWays);
+const ways = osm.elements.filter((el) => el.type === 'way' && Array.isArray(el.nodes) && !excluded.has(el.id));
 const wayCoords = (way) => way.nodes.filter((id) => nodes.has(id)).map((id) => nodes.get(id));
 
-const hillWay = ways.find((w) => w.id === config.osm.boundaryWay);
+// A model extent is only for framing and cropping. Never assign it an OSM id.
+const extent = config.osm.extentMarginM ? osm.modelExtent : null;
+if (config.osm.extentMarginM && !extent) throw new Error('Missing model extent. Prepare this extract with fetch_sources.py');
+const hillWay = extent ? { tags: { name: 'Approximate model extent' } } : ways.find((w) => w.id === config.osm.boundaryWay);
 if (!hillWay) throw new Error(`The OSM extract has no way ${config.osm.boundaryWay}, the hill's boundary in its config`);
-const hillRing = closeRing(wayCoords(hillWay));
+const hillRing = closeRing(extent ?? wayCoords(hillWay));
 const hillUtm = hillRing.map(([lon, lat]) => lonLatToUtm(lon, lat));
 const hillXs = hillUtm.map((p) => p[0]);
 const hillYs = hillUtm.map((p) => p[1]);
@@ -397,6 +401,8 @@ const terrainStats = {
 // ---- runs & lifts ----
 
 const DIFFICULTY_ORDER = ['easy', 'intermediate', 'advanced', 'expert'];
+// Match the Canadian green-circle rating used by the trail map.
+const difficultyOf = (tags) => tags['piste:difficulty'] === 'novice' ? 'easy' : tags['piste:difficulty'] ?? 'unknown';
 const runsFeatures = [];
 const liftsFeatures = [];
 
@@ -417,7 +423,7 @@ function makeLineFeature(way, kind) {
   const baseProps = {
     kind,
     osmWayId: way.id,
-    name: tags['piste:name'] ?? tags.name ?? null,
+    name: tags['piste:name'] ?? tags.name ?? (tags['piste:type'] === 'snow_park' ? 'Terrain Park' : null),
     lengthM: round(lengthM, 1),
     startElevation: round(orderedElevs[0], 1),
     endElevation: round(orderedElevs[orderedElevs.length - 1], 1),
@@ -431,7 +437,7 @@ function makeLineFeature(way, kind) {
       properties: {
         ...baseProps,
         id: `run-${way.id}`,
-        difficulty: tags['piste:difficulty'] ?? 'unknown',
+        difficulty: difficultyOf(tags),
         ...(tags.gladed === 'yes' ? { gladed: true } : {}),
         ...(tags['piste:type'] === 'snow_park' ? { park: true } : {}),
         ...(/mogul/i.test(tags['piste:grooming'] ?? '') ? { moguls: true } : {}),
@@ -522,7 +528,7 @@ const areaFeature = (element, kind, polygons) => {
       osmType: element.type,
       kind: kind === 'snow_park' ? 'park' : tags.gladed === 'yes' ? 'glade' : 'slope',
       name: nameOf(tags),
-      difficulty: tags['piste:difficulty'] ?? 'unknown',
+      difficulty: difficultyOf(tags),
     },
     geometry: {
       type: 'MultiPolygon',
@@ -714,7 +720,7 @@ const hillJson = {
     bounds: geographicBounds,
     stats: terrainStats,
   },
-  boundary: { file: 'boundary.geojson' },
+  boundary: { file: 'boundary.geojson', ...(extent ? { approximate: true } : {}) },
   forest: { file: 'forest.geojson', ...(config.forest?.zone ? { zone: config.forest.zone } : {}) },
   buildings: { file: 'buildings.geojson' },
   roads: { file: 'roads.geojson' },

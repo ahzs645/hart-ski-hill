@@ -244,7 +244,7 @@ function distanceToLine(p: Vec2, line: Vec2[]): number {
 /** Who the ground and trees are from, short, from the package's attribution (LiDARBC, NRCan). */
 function groundCredits(hill: Hill): string {
   const short = (a: { id: string; name: string }) =>
-    a.id === 'lidarbc' ? 'LiDARBC' : /natural resources canada/i.test(a.name) ? 'NRCan' : a.name;
+    a.id === 'chmv2' ? 'Meta & WRI' : a.id === 'lidarbc' ? 'LiDARBC' : /natural resources canada/i.test(a.name) ? 'NRCan' : a.name;
   const names = (hill.meta.attribution ?? []).filter((a) => a.id !== 'osm').map(short);
   return [...new Set(names)].join(' · ');
 }
@@ -2179,7 +2179,8 @@ export class RideView {
     let nearest = { name: '', distance: Infinity, halfWidthM: 0, color: '' };
     for (const run of this.hill.runs) {
       const d = distanceToLine(p, run.local);
-      if (d < nearest.distance) {
+      // Several runs can share their first point. Keep the rider's choice on a tie.
+      if (d < nearest.distance || (d === nearest.distance && run.displayName === this.spawn.label)) {
         nearest = { name: run.displayName, distance: d, halfWidthM: groomingOf(run).halfWidthM, color: difficultyStyle(run.difficulty).color };
       }
     }

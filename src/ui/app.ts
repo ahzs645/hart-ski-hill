@@ -302,7 +302,7 @@ export class SkiHillApp {
                 <label class="check"><input type="checkbox" data-layer="showRuns" checked /><span>Runs</span></label>
                 <label class="check"><input type="checkbox" data-layer="showLifts" checked /><span>Lifts</span></label>
                 <label class="check"><input type="checkbox" data-layer="showLabels" checked /><span>Labels</span></label>
-                <label class="check"><input type="checkbox" data-layer="showBoundary" checked /><span>Hill boundary</span></label>
+                <label class="check"><input type="checkbox" data-layer="showBoundary" checked /><span>${this.hill.meta.boundary?.approximate ? 'Approximate model extent' : 'Hill boundary'}</span></label>
                 <label class="check"><input type="checkbox" data-layer="showForest" checked /><span>Forest</span></label>
                 <label class="check"><input type="checkbox" data-layer="showBuilt" checked /><span>Buildings &amp; roads</span></label>
               </div>
@@ -603,7 +603,9 @@ export class SkiHillApp {
   private updateSkimapStatus(): void {
     const { renderer } = this.mapView;
     const { skimap } = this.hill;
-    let text = 'Drawn from LiDAR ground and trees, with OpenStreetMap roads and houses.';
+    let text = this.hill.meta.attribution?.some((source) => source.id === 'chmv2')
+      ? 'NRCan terrain and estimated tree heights from Meta and WRI. OpenStreetMap trails, roads and buildings.'
+      : 'Drawn from LiDAR ground and trees, with OpenStreetMap roads and houses.';
     if (this.layers.background === 'skimap' && skimap) {
       if (renderer.skimapError) text = 'The ski map image could not be loaded, so the winter map is shown.';
       else if (!renderer.skimapReady) text = 'Loading ski map image…';

@@ -1,11 +1,11 @@
-"""The one tree detector: single trees found in NRCan's HRDEM canopy (1 m surface minus 1 m ground).
+"""One tree detector for HRDEM (1 m surface minus 1 m ground) and canopy height rasters.
 
 Both builders of a hill's trees use this file: this repository's build_surroundings.py, for the ride's
 trees.bin, and PGMaps' scripts/ski-hills/build_forest.py, which imports it from this submodule for the
 map's trees (and, for a hill with a ride package, reads that package's trees.bin with `package_trees`
 rather than finding them again). Change the rules here and rebuild both.
 
-Trees are found in HRDEM's own 1 m cells (or blocks of them, `cell` > 1), never warped onto another
+For LiDAR, trees are found in HRDEM's own 1 m cells (or blocks of them, `cell` > 1), never warped onto another
 grid: warping first blurred the canopy, and on Hart found a fifth fewer tops than the survey's own
 cells, 0.8 m lower (measured against LiDARBC's sharper 2024 survey). So a box asked for in any
 projection finds the same tops wherever it overlaps another, and only the points are carried into
@@ -22,12 +22,14 @@ from pathlib import Path
 import numpy as np
 import rasterio
 from rasterio.enums import Resampling
-from rasterio.transform import Affine
+from rasterio.transform import Affine, from_bounds as grid_for
+from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform as warp_transform
 from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
 HRDEM = "/vsicurl/https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-1m/2_4-mosaic-1m-{}.tif"
+MRDEM = "/vsicurl/https://canelevation-dem.s3.ca-central-1.amazonaws.com/mrdem-30/mrdem-30-dtm.tif"
 HRDEM_ATTRIBUTION = {
     "id": "hrdem",
     "name": "Natural Resources Canada HRDEM mosaic",
@@ -146,6 +148,36 @@ def trees_in(crs, west, south, east, north, cell=1):
         native = dsm.crs
     missing = np.ma.getmaskarray(surface) | np.ma.getmaskarray(ground)
     canopy = np.clip(np.where(missing, 0, surface.filled(0) - ground.filled(0)), 0, TALLEST_M).astype("float32")
+    return tops_in_box(canopy, at, cell, native, crs, (west, south, east, north), float(missing.mean()))
+
+
+def read_canopy(source, crs, bounds, shape):
+    """An alternative canopy height raster, in metres, sampled over the requested grid."""
+    rows, cols = shape
+    grid = grid_for(*bounds, cols, rows)
+    url = "/vsicurl/" + source if source.startswith("https://") else source
+    with rasterio.open(url) as src, WarpedVRT(
+        src, crs=crs, transform=grid, width=cols, height=rows, dtype="float32",
+        resampling=Resampling.average, nodata=-9999,
+    ) as vrt:
+        heights = vrt.read(1, masked=True)
+    if np.ma.getmaskarray(heights).any():
+        raise ValueError("The canopy raster does not cover the requested area")
+    return np.clip(heights.data, 0, TALLEST_M)
+
+
+def canopy_trees(source, crs, west, south, east, north, cell):
+    """Find tops on the same projected grid as the ride with a margin for the detector."""
+    pad = 12 * cell
+    bounds = west - pad, south - pad, east + pad, north + pad
+    shape = (round((north - south) / cell) + 24, round((east - west) / cell) + 24)
+    canopy = read_canopy(source, crs, bounds, shape)
+    grid = grid_for(*bounds, shape[1], shape[0])
+    return tops_in_box(canopy, grid, cell, crs, crs, (west, south, east, north), 0.0)
+
+
+def tops_in_box(canopy, at, cell, native, crs, bounds, missing):
+    west, south, east, north = bounds
     r, c = np.nonzero(find_tops(canopy, cell))
     heights = canopy[r, c]
     x, y = at * (c + 0.5, r + 0.5)
@@ -154,7 +186,7 @@ def trees_in(crs, west, south, east, north, cell=1):
     # North to south, then west to east: the same trees always come in the same order.
     x, y, heights = x[inside], y[inside], heights[inside]
     order = np.lexsort((x, -y))
-    return x[order], y[order], heights[order], crown_radius(heights[order]), float(missing.mean())
+    return x[order], y[order], heights[order], crown_radius(heights[order]), missing
 
 
 TREE_RECORD = np.dtype([("x", "<u2"), ("z", "<u2"), ("h", "u1"), ("r", "u1")])

@@ -12,9 +12,11 @@ Run it after build-hill.mjs, which writes hill.json from scratch, with the same 
 <hill> is a config's id (scripts/hills/<id>.json) or a config's path; its `surroundings` and `trees`
 say how far the land and the single trees reach, and `out` where the package is.
 
-Sources, both public:
+Public sources:
   * Natural Resources Canada HRDEM mosaic, 1 m ground (DTM) and surface (DSM),
     Open Government Licence - Canada. Read over HTTP, so nothing is downloaded whole.
+  * A config may use NRCan MRDEM 30 m and a credited canopy raster instead. Pass --canopy
+    to read a local copy of trees.canopy.
   * OpenStreetMap JSON extract (ODbL 1.0) for buildings and roads.
 
 Writes next to hill.json:
@@ -41,7 +43,7 @@ from shapely import contains_xy, unary_union
 from shapely.geometry import Polygon
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from treetops import HRDEM, HRDEM_ATTRIBUTION, TREE_RECORD, trees_in  # noqa: E402
+from treetops import HRDEM, MRDEM, HRDEM_ATTRIBUTION, TREE_RECORD, trees_in, canopy_trees, read_canopy  # noqa: E402
 
 HERE = Path(__file__).resolve().parent.parent
 
@@ -50,7 +52,6 @@ ROAD_WIDTH_M = {"trunk": 12, "primary": 11, "secondary": 9, "tertiary": 8, "resi
 
 
 # NRCan's 30 m ground, Canada-wide: the land past HRDEM's LiDAR, which a large view reaches.
-MRDEM = "/vsicurl/https://canelevation-dem.s3.ca-central-1.amazonaws.com/mrdem-30/mrdem-30-dtm.tif"
 MRDEM_ATTRIBUTION = {
     "id": "mrdem",
     "name": "Natural Resources Canada MRDEM 30 m",
@@ -90,6 +91,7 @@ def config_of(hill):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("hill", help="a config's id (scripts/hills/<id>.json) or a config's path")
+    ap.add_argument("--canopy", help="a local copy of trees.canopy")
     ap.add_argument("--osm", required=True, type=Path)
     ap.add_argument("--out", type=Path, help="the package folder; default the config's out")
     args = ap.parse_args()
@@ -122,12 +124,26 @@ def main():
     n = SPAN_M // CELL_M
     x0, z0 = mid_x - SPAN_M / 2, mid_z - SPAN_M / 2
     west, north = utm["west"] + x0 - CELL_M / 2, utm["north"] - z0 + CELL_M / 2
-    ground = read("dtm", crs, west, north, SPAN_M, n)
-    holes = np.zeros((SPAN_M // fine, SPAN_M // fine), bool)
-    g4 = read("dtm", crs, west, north, SPAN_M, SPAN_M // fine, holes)
-    s4 = read("dsm", crs, west, north, SPAN_M, SPAN_M // fine, holes)
-    # No LiDAR, no trees known: the cover there is none.
-    canopy4 = np.where(holes, 0, np.clip(s4 - g4, 0, 45))
+    canopy = config["trees"].get("canopy")
+    if canopy and args.canopy:
+        canopy = args.canopy
+    coarse = config["dem"].get("from") == "mrdem"
+    if coarse:
+        ground = warped(MRDEM, crs, west, north, SPAN_M, n)
+        if np.ma.getmaskarray(ground).any():
+            raise SystemExit("Incomplete MRDEM coverage")
+        ground = ground.data
+    else:
+        ground = read("dtm", crs, west, north, SPAN_M, n)
+    if canopy:
+        bounds = west, north - SPAN_M, west + SPAN_M, north
+        canopy4 = read_canopy(canopy, crs, bounds, (SPAN_M // fine, SPAN_M // fine))
+    else:
+        holes = np.zeros((SPAN_M // fine, SPAN_M // fine), bool)
+        g4 = read("dtm", crs, west, north, SPAN_M, SPAN_M // fine, holes)
+        s4 = read("dsm", crs, west, north, SPAN_M, SPAN_M // fine, holes)
+        # No LiDAR, no trees known: the cover there is none.
+        canopy4 = np.where(holes, 0, np.clip(s4 - g4, 0, 45))
     k = CELL_M // fine
     blocks = canopy4.reshape(n, k, n, k)
     cover = (blocks > 2.5).mean(axis=(1, 3))
@@ -143,7 +159,7 @@ def main():
             if 20 < x < width - 20 and 20 < z < depth - 20:
                 px, pz = int(x / terrain["pixelSize"]), int(z / terrain["pixelSize"])
                 diffs.append(ground[r, c] - hill[pz - 4:pz + 4, px - 4:px + 4].mean())
-    print(f"HRDEM minus hill terrain: median {np.median(diffs):+.2f} m, 95% within {np.percentile(np.abs(diffs), 95):.2f} m")
+    print(f"Surrounding ground minus hill terrain: median {np.median(diffs):+.2f} m, 95% within {np.percentile(np.abs(diffs), 95):.2f} m")
 
     # ---- OpenStreetMap ----
     osm = json.loads(args.osm.read_text())
@@ -176,7 +192,8 @@ def main():
 
     # ---- single trees: the tops the one detector finds (treetops.py), clear of the houses ----
     t_west, t_north = utm["west"] + tx0, utm["north"] - tz0
-    east, north, heights, crown, missing = trees_in(crs, t_west, t_north - TREE_SPAN_M, t_west + TREE_SPAN_M, t_north, tree_cell)
+    search = crs, t_west, t_north - TREE_SPAN_M, t_west + TREE_SPAN_M, t_north, tree_cell
+    east, north, heights, crown, missing = canopy_trees(canopy, *search) if canopy else trees_in(*search)
     if missing:
         print(f"{missing:.1%} of the tree area has no LiDAR, and so no trees")
     x, z = east - t_west, t_north - north
@@ -213,9 +230,11 @@ def main():
     if GAPS:
         meta["surroundings"]["noLidar"] = GAPS
     meta["neighbourhood"] = {"file": "neighbourhood.json"}
-    meta["attribution"] = [a for a in meta["attribution"] if a["id"] not in ("hrdem", "mrdem")] + [HRDEM_ATTRIBUTION]
-    if GAPS:
-        meta["attribution"].append(MRDEM_ATTRIBUTION)
+    meta["attribution"] = [a for a in meta["attribution"] if a["id"] not in ("hrdem", "mrdem")]
+    if not coarse or not canopy:
+        meta["attribution"].append(HRDEM_ATTRIBUTION)
+    if coarse or GAPS:
+        meta["attribution"].append({**MRDEM_ATTRIBUTION, "data": "Terrain and surrounding ground"} if coarse else MRDEM_ATTRIBUTION)
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     print(f"{len(rec)} trees (median {np.median(heights):.1f} m), {len(buildings)} buildings, {len(roads)} roads, "
           f"cover {cover.mean():.0%}, ground {ground.min():.0f}-{ground.max():.0f} m")

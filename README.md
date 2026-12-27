@@ -222,6 +222,24 @@ A hill lives in `public/hills/<id>/` and is loaded by `loadHill(url)`, where `ur
 
 Terrain heights are decoded as `baseElevation + int16 / 10` with a 2D array of `width * height` little-endian values row-major from north to south. Coordinates in the runtime model are local metres: `x` east from the grid's west edge, `z` south from the grid's north edge.
 
+### Troll Resort
+
+Open `?hill=troll` for the trail map or `?hill=troll&run=372269279` to ride Troll’s Face.
+The [OSM site](https://www.openstreetmap.org/relation/5535543) and nearby ways give 39
+run segments including the snow park. The [resort’s lift list](https://www.trollresort.com/about)
+confirms Red, Yellow, Silver and Black. The old Blue way is excluded. Black reaches Pinegrove
+but OSM has no return runs from it. The outline encloses the model and has no patrol meaning.
+
+[Troll’s config](scripts/hills/troll.json) uses the standard three build commands below.
+With no OSM boundary way, `osm.extentMarginM` makes the fetcher store a buffered hull around
+the pistes and lifts in `modelExtent`. `osm.excludeWays` lists obsolete ways.
+`dem.from: "mrdem"` interpolates NRCan’s 30 m terrain to 4 m for the simulation. The 516 m
+relief of the footprint differs from the resort’s published 527 m vertical.
+`trees.canopy` supplies an alternative canopy height raster in metres. The same detector
+finds 167,016 estimated tops in the 5.12 km square. To use a local copy of
+that raster, add `--canopy /path/to/0212102303.tif` to the surroundings command (the ground
+still needs a network connection).
+
 ### Adding a hill
 
 1. Write its config and build its package (_Building a hill package_, below), or provide the files above under `public/hills/<id>/`.
