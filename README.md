@@ -32,10 +32,10 @@ The site uses a relative base (`./`) and resolves every hill file from `import.m
 
 ### Ski router
 
-- Directed graph of runs (downhill, ordered feature start → end), lifts (uphill, base → top) and short traverse/skate connectors between nearby trails.
-- Edge costs are time estimates: run speed by difficulty, lift speed plus a boarding wait, and a walking/skating speed for traverses and access from/to the chosen start and finish.
-- Dijkstra least-time route with grouped steps (ski run, lift, traverse, access), per-step time and distance, total distance/time, total ascent/descent, and an elevation profile.
-- Route planner: pick start and finish from Summit/Base, every run top/bottom and every lift base/top, or pick arbitrary points on the map. The route is drawn on the trail map and its steps link to the selected feature.
+- The default trip joins the highest unloading station to the lowest loading station. Each named piste has one highest start and lowest finish across its ways. Unnamed ways remain separate. Ride geometry and ratings still belong to each section.
+- The directed graph follows downhill runs, lift rides between stations and mapped ski hikes on foot. The piste collection carries these paths separately in its optional `hikes` member. The builder excludes backcountry hikes and checks the boundary. Check local rules and conditions before any trip.
+- A short straight transfer at a trail end or station is labelled as unmapped. The router allows at most 45 m between trails or 60 m at a lift, with at most 5 m rise or 15 m drop. It penalizes transfers when searching and omits that penalty from displayed travel time. A missing link stays disconnected.
+- Travel times are estimates. The profile follows the full route, including transfers. A 3D ride starts at the first run or lift. There is no walking simulation.
 
 ### 3D ride
 

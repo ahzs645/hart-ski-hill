@@ -35,6 +35,8 @@ export interface Hill {
   neighbourhood: NeighbourhoodData | null;
   projection: HillProjection;
   runs: RunInfo[];
+  /** Access on foot, separate from downhill terrain. */
+  hikes?: { id: string; name: string; local: Vec2[]; oneWay: boolean }[];
   lifts: LiftInfo[];
   /** Glades, parks and open slopes mapped as areas; none for a package without `areas`. */
   areas: AreaInfo[];
@@ -118,6 +120,11 @@ export function buildHill(bundle: HillRawBundle): Hill {
     : [];
 
   const runOrdinals = new Map<string, number>();
+  const access = (bundle.runsGeo as { hikes?: { id: number; name: string | null; coordinates: [number, number][]; oneWay: boolean }[] } | null)?.hikes;
+  const hikes = (access ?? []).map((way) => ({
+    id: `hike-${way.id}`, name: way.name ? `Hike · ${way.name}` : 'Hike on foot',
+    local: way.coordinates.map(([lon, lat]) => projection.toLocal(lon, lat)), oneWay: way.oneWay,
+  }));
   const runs: RunInfo[] = [];
   for (const feature of asFeatures(bundle.runsGeo)) {
     const coords = lineCoords(feature);
@@ -301,6 +308,7 @@ export function buildHill(bundle: HillRawBundle): Hill {
     neighbourhood: (bundle.neighbourhood as NeighbourhoodData | null | undefined) ?? null,
     projection,
     runs,
+    hikes,
     lifts,
     areas,
     boundary,

@@ -20,6 +20,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pisteCollection } from './hikes.mjs';
 import { fromFile } from 'geotiff';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -741,7 +742,7 @@ await fs.writeFile(path.join(outDir, 'hill.json'), JSON.stringify(hillJson, null
 await fs.writeFile(path.join(outDir, 'terrain.bin'), bin);
 await fs.writeFile(
   path.join(outDir, 'runs.geojson'),
-  JSON.stringify({ type: 'FeatureCollection', features: runsFeatures }) + '\n',
+  JSON.stringify(pisteCollection(runsFeatures, ways, wayCoords, boundaryCollection.features[0].geometry.coordinates[0])) + '\n',
 );
 await fs.writeFile(
   path.join(outDir, 'lifts.geojson'),

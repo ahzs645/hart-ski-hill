@@ -2,6 +2,10 @@
 
 Parts of this project are ported from, or written after, another project under the MIT licence. Each file that holds such work says so at its top.
 
+## Revelstoke ski hikes
+
+The access paths in `runs.geojson` derive from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL 1.0. Extracted 27 December 2026 using the package bounds. Rebuild with `scripts/build-hill.mjs` and an OSM map extract.
+
 ## Troll Resort data
 
 - Runs, lifts, roads and buildings © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under ODbL 1.0. The model outline is derived from the trails.

@@ -1,6 +1,7 @@
 /** Where a route can start and end, and where a ride starts. */
 
 import type { RideStartOptions } from '../game/rideView';
+import { DIFFICULTY_ORDER } from './format';
 import type { Hill } from './loadHill';
 import type { SkiRoute } from './router';
 import type { RunInfo, Vec2 } from './types';
@@ -23,11 +24,9 @@ function crossingsAt(z: number, ring: Vec2[]): number[] {
   return xs.sort((a, b) => a - b);
 }
 
-/** Summit and base from the hill boundary, or from the lifts for an estimated footprint. */
+/** Use lift stations for routing. Terrain extrema may lie far from any piste. */
 function extremePoints(hill: Hill): { summit: Vec2; base: Vec2 } {
-  // A buffer around the trails can reach lower ground beside a lift, off the
-  // route network. Use the actual loading and unloading points in that case.
-  if (hill.meta.boundary.approximate && hill.lifts.length) {
+  if (hill.lifts.length) {
     const top = hill.lifts.reduce((a, b) => a.endElevation >= b.endElevation ? a : b);
     const bottom = hill.lifts.reduce((a, b) => a.startElevation <= b.startElevation ? a : b);
     return { summit: top.local[top.local.length - 1], base: bottom.local[0] };
@@ -68,7 +67,25 @@ function extremePoints(hill: Hill): { summit: Vec2; base: Vec2 } {
   return { summit, base };
 }
 
-/** The summit and base of the hill, then both ends of every run and lift. */
+/** Match the trail catalogue: one named piste across its OSM ways, unnamed ways stay distinct. */
+export function groupedRuns(runs: RunInfo[]) {
+  const groups = new Map<string, RunInfo[]>();
+  for (const run of runs) {
+    const key = run.name?.trim().toLowerCase() || run.id;
+    const group = groups.get(key);
+    if (group) group.push(run);
+    else groups.set(key, [run]);
+  }
+  const rank = (r: RunInfo) => (DIFFICULTY_ORDER as readonly string[]).indexOf(r.difficulty);
+  return Array.from(groups.values(), (parts) => ({
+    parts,
+    top: parts.reduce((a, b) => a.startElevation >= b.startElevation ? a : b),
+    bottom: parts.reduce((a, b) => a.endElevation <= b.endElevation ? a : b),
+    difficulty: parts.reduce((a, b) => rank(a) >= rank(b) ? a : b).difficulty,
+  }));
+}
+
+/** The default trip, then both ends of every run and lift. */
 export function hillPlaces(hill: Hill): Place[] {
   const { summit, base } = extremePoints(hill);
   const ends = (group: 'Runs' | 'Lifts', prefix: string, line: Vec2[], name: string, first: string, last: string): Place[] =>
@@ -79,9 +96,12 @@ export function hillPlaces(hill: Hill): Place[] {
           { id: `${prefix}:${last}`, label: `${name} — ${last}`, group, point: line[line.length - 1] },
         ];
   return [
-    { id: 'hill:summit', label: 'Summit', group: 'Hill', point: summit },
+    { id: 'hill:summit', label: hill.lifts.length ? 'Summit lift' : 'Summit', group: 'Hill', point: summit },
     { id: 'hill:base', label: 'Base', group: 'Hill', point: base },
-    ...hill.runs.flatMap((run) => ends('Runs', `run:${run.id}`, run.local, run.displayName, 'top', 'bottom')),
+    ...groupedRuns(hill.runs).flatMap(({ top, bottom }): Place[] => [
+      { id: `run:${top.id}:top`, label: `${top.displayName} — top`, group: 'Runs', point: top.local[0] },
+      { id: `run:${bottom.id}:bottom`, label: `${top.displayName} — bottom`, group: 'Runs', point: bottom.local[bottom.local.length - 1] },
+    ]),
     ...hill.lifts.flatMap((lift) => ends('Lifts', `lift:${lift.id}`, lift.local, lift.displayName, 'base', 'top')),
   ];
 }

@@ -36,8 +36,26 @@ describe('Hart Highlands hill package', () => {
     expect(hill.lifts.every((l) => /^Drag lift \d+$/.test(l.displayName))).toBe(true);
   });
 
-  it('retains the first summit and base samples in row order on both hills', () => {
-    const endpoints = (name: string) => hillPlaces(loadPackage(name)).slice(0, 2).map((place) => place.point);
+  it.each(['hart-highlands', 'revelstoke', 'troll'])('uses real terminals in both directions at %s', (id) => {
+    const skiArea = loadPackage(id);
+    const [top, bottom] = hillPlaces(skiArea);
+    const router = new SkiRouter(skiArea);
+    const up = router.findRoute(bottom.point, top.point)!;
+    expect(up.steps.some((s) => s.kind === 'lift')).toBe(true);
+    const down = router.findRoute(top.point, bottom.point)!;
+    expect(down.steps.some((s) => s.kind === 'run')).toBe(true);
+    for (const step of [...up.steps, ...down.steps]) {
+      expect(step.kind).not.toBe('access');
+      if (step.kind !== 'lift') continue;
+      const lift = skiArea.lifts.find((l) => l.id === step.featureId)!;
+      expect(step.geometry[0]).toEqual(lift.local[0]);
+      expect(step.geometry.at(-1)!.x).toBeCloseTo(lift.local.at(-1)!.x, 1);
+      expect(step.geometry.at(-1)!.z).toBeCloseTo(lift.local.at(-1)!.z, 1);
+    }
+  });
+
+  it('uses terrain extrema only where there are no lifts', () => {
+    const endpoints = (name: string) => hillPlaces({ ...loadPackage(name), lifts: [] }).slice(0, 2).map((place) => place.point);
     expect(endpoints('hart-highlands')).toEqual([{ x: 62, z: 88 }, { x: 406, z: 332 }]);
     expect(endpoints('revelstoke')).toEqual([{ x: 5092, z: 3104 }, { x: 284, z: 4028 }]);
   });
@@ -48,8 +66,12 @@ describe('Hart Highlands hill package', () => {
     for (const a of nodes) {
       for (const b of nodes) {
         if (b.id <= a.id || !a.featureId || !b.featureId || a.featureId === b.featureId) continue;
-        if (Math.hypot(a.x - b.x, a.z - b.z) <= connectM) {
-          expected.push([a.id, b.id], [b.id, a.id]);
+        const distance = Math.hypot(a.x - b.x, a.z - b.z);
+        if (a.inTransit || b.inTransit || (distance > 0.75 && !a.endpoint && !b.endpoint)) continue;
+        if (distance <= connectM) {
+          const gain = b.elevation - a.elevation;
+          if (gain >= -15 && gain <= 5) expected.push([a.id, b.id]);
+          if (gain <= 15 && gain >= -5) expected.push([b.id, a.id]);
         }
       }
     }

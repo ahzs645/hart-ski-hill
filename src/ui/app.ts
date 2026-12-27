@@ -14,7 +14,7 @@ import {
 } from '../hill/format';
 import type { Hill } from '../hill/loadHill';
 import { SkiRouter, type RouteStep, type SkiRoute } from '../hill/router';
-import { hillPlaces, rideAlongRoute, rideFromRun, type Place } from '../hill/places';
+import { groupedRuns, hillPlaces, rideAlongRoute, rideFromRun, type Place } from '../hill/places';
 import type { HillFeature, RunInfo, Vec2 } from '../hill/types';
 import { DEFAULT_LAYER_STATE, LIFT_COLOR, ROUTE_COLOR, type MapLayerState } from '../map/mapRenderer';
 import { SkiMapView } from '../map/mapView';
@@ -54,6 +54,7 @@ export class SkiHillApp {
   private readonly root: HTMLElement;
   private readonly hill: Hill;
   private readonly router: SkiRouter;
+  private readonly pistes: ReturnType<typeof groupedRuns>;
   private readonly mapView!: SkiMapView;
   private rideView: RideView | null = null;
   private readonly pois: Place[];
@@ -95,6 +96,7 @@ export class SkiHillApp {
   constructor(root: HTMLElement, hill: Hill, openAt: OpenAt, private readonly music: readonly string[] = []) {
     this.root = root;
     this.hill = hill;
+    this.pistes = groupedRuns(hill.runs);
     this.router = new SkiRouter(hill);
 
     root.innerHTML = this.shellHtml();
@@ -139,7 +141,7 @@ export class SkiHillApp {
     });
 
     this.startPoint = summit;
-    this.startLabel = 'Summit';
+    this.startLabel = this.pois[0].label;
     this.endPoint = base;
     this.endLabel = 'Base';
     this.startSelect.value = 'hill:summit';
@@ -167,7 +169,7 @@ export class SkiHillApp {
     const title = escapeHtml(meta.name);
     const subtitle = escapeHtml(meta.region ?? '');
     const skimapConfigured = Boolean(this.hill.skimap);
-    const runsCount = this.hill.runs.length;
+    const runsCount = this.pistes.length;
     const liftsCount = this.hill.lifts.length;
 
     return `
@@ -208,7 +210,7 @@ export class SkiHillApp {
           </nav>
           <div class="topbar-stats" aria-label="Quick hill stats">
             <span class="chip"><strong>${formatMeters(stats.verticalDropM, 1)}</strong> vertical</span>
-            <span class="chip"><strong>${stats.runs}</strong> runs</span>
+            <span class="chip"><strong>${runsCount}</strong> runs</span>
             <span class="chip"><strong>${stats.lifts}</strong> lifts</span>
           </div>
         </header>
@@ -360,14 +362,8 @@ export class SkiHillApp {
       ];
       const counts = entries.map((e) => ({
         ...e,
-        count: stats.runsByDifficulty[e.key] ?? 0,
+        count: this.pistes.filter((p) => difficultyStyle(p.difficulty).key === e.key).length,
       }));
-      // "other" bucket in metadata is counted as unrated if present.
-      const other = stats.runsByDifficulty.other ?? 0;
-      if (other > 0) {
-        const unknown = counts.find((c) => c.key === 'unknown');
-        if (unknown) unknown.count += other;
-      }
       const total = Math.max(1, counts.reduce((sum, c) => sum + c.count, 0));
       const bar = counts
         .filter((c) => c.count > 0)
@@ -394,7 +390,7 @@ export class SkiHillApp {
           <div class="stat"><span>Base</span><strong>${formatMeters(stats.baseElevation)}</strong></div>
           <div class="stat"><span>Area</span><strong>${stats.areaHa.toFixed(1)} ha</strong></div>
           <div class="stat"><span>Piste</span><strong>${stats.totalPisteKm.toFixed(2)} km</strong></div>
-          <div class="stat"><span>Longest run</span><strong>${formatDistance(stats.longestRunM)}</strong></div>
+          <div class="stat"><span>Longest section</span><strong>${formatDistance(stats.longestRunM)}</strong></div>
         </div>
         <div class="difficulty-bar" role="img" aria-label="Run difficulty mix">${bar}</div>
         <div class="difficulty-legend">${legend}</div>
@@ -748,7 +744,7 @@ export class SkiHillApp {
     }
     const route = this.router.findRoute(this.startPoint, this.endPoint);
     if (!route) {
-      this.applyRoute(null, 'No ski route connects these points. Try a point nearer a run or lift.');
+      this.applyRoute(null, 'No mapped connection in this direction. Check local access and posted closures.');
       return;
     }
     this.applyRoute(route, null);
@@ -775,6 +771,8 @@ export class SkiHillApp {
   }
 
   private routeHtml(route: SkiRoute): string {
+    const liftTop = this.pois.find((p) => p.id === this.endSelect.value && p.group === 'Lifts' && p.id.endsWith(':top'));
+    const noReturn = liftTop && !this.router.findRoute(liftTop.point, this.pois[1].point);
     const steps =
       route.steps.length > 0
         ? route.steps.map((step) => this.stepHtml(step)).join('')
@@ -794,6 +792,8 @@ export class SkiHillApp {
       <div class="route-profile-wrap">
         <canvas class="route-profile" role="img" aria-label="Elevation profile of the planned route"></canvas>
       </div>
+      ${noReturn ? '<p class="hint">No mapped return to base from this lift. Check with the resort before going up.</p>' : ''}
+      ${route.steps.some((s) => s.kind === 'hike') ? '<p class="hint">Includes travel on foot. Check access and closures at the hill.</p>' : ''}
       <ol class="route-steps">${steps}</ol>
       <button type="button" class="btn btn-primary btn-block" data-action="ride-route">Ride this route in 3D</button>
     `;
@@ -818,7 +818,7 @@ export class SkiHillApp {
       </span>
       <span class="step-time">${formatTime(step.timeS)}</span>
     `;
-    if (step.featureId) {
+    if (step.featureId && step.kind !== 'hike') {
       return `<li class="route-step"><button type="button" class="route-step-btn" data-feature-id="${escapeHtml(step.featureId)}" title="Show ${escapeHtml(step.name)} on the map">${inner}</button></li>`;
     }
     return `<li class="route-step"><div class="route-step-btn is-static">${inner}</div></li>`;
@@ -916,13 +916,13 @@ export class SkiHillApp {
   // ---- feature list & detail ----
 
   private renderLists(): void {
-    const runs = [...this.hill.runs].sort(
-      (a, b) => difficultyRank(a.difficulty) - difficultyRank(b.difficulty) || b.lengthM - a.lengthM,
+    const runs = [...this.pistes].sort(
+      (a, b) => difficultyRank(a.difficulty) - difficultyRank(b.difficulty) || b.top.lengthM - a.top.lengthM,
     );
     this.runsList.innerHTML =
       runs.length === 0
         ? '<p class="hint">No runs are mapped for this hill.</p>'
-        : runs.map((run) => this.runItemHtml(run)).join('');
+        : runs.map(({ top, parts, difficulty }) => this.runItemHtml(top, parts.length, difficulty)).join('');
 
     const lifts = [...this.hill.lifts].sort((a, b) => b.lengthM - a.lengthM);
     this.liftsList.innerHTML =
@@ -931,16 +931,16 @@ export class SkiHillApp {
         : lifts.map((lift) => this.liftItemHtml(lift)).join('');
   }
 
-  private runItemHtml(run: RunInfo): string {
-    const style = difficultyStyle(run.difficulty);
+  private runItemHtml(run: RunInfo, count: number, difficulty: string): string {
+    const style = difficultyStyle(difficulty);
     return `
       <button type="button" class="feature-item" data-feature-id="${escapeHtml(run.id)}" data-kind="run">
         <span class="feature-symbol" style="color:${style.color}" aria-hidden="true">${style.symbol}</span>
         <span class="feature-main">
           <span class="feature-name">${escapeHtml(run.displayName)}</span>
-          <span class="feature-sub">${escapeHtml(style.label)} · ${formatDistance(run.lengthM)}</span>
+          <span class="feature-sub">${escapeHtml(style.label)} · ${count > 1 ? `${count} sections` : formatDistance(run.lengthM)}</span>
         </span>
-        <span class="feature-meta">${Math.round(run.dropM)} m ↓</span>
+        <span class="feature-meta">${count > 1 ? 'Top section' : Math.round(run.dropM) + ' m ↓'}</span>
       </button>`;
   }
 
