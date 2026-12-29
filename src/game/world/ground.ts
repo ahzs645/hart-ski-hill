@@ -12,6 +12,7 @@ import type { Terrain } from '../../terrain/terrain';
 import type { Atmosphere } from './atmosphere';
 import { cutMesh } from './cells';
 import { PALETTE, SUN_DIR } from './light';
+import type { NightLights } from './nightLights';
 import type { RunField } from './runField';
 import { createSnowMaterial } from './snowMaterial';
 import { shapedHeight, type SnowShape } from './snowShapes';
@@ -225,6 +226,8 @@ export interface GroundOptions {
   paintSize: number;
   /** The light to bake and glint by; the ride's own when absent. */
   atmosphere?: Atmosphere;
+  /** The hill's lamps by night. */
+  pools?: NightLights['uniforms'];
   /** Where the rider starts, for the first tiles of a large hill. */
   start?: { x: number; z: number };
 }
@@ -395,7 +398,7 @@ class TerrainTiles {
 
 export function createGround(
   hill: Hill,
-  { field, shapes, trees, tracks, paintSize, atmosphere, start }: GroundOptions,
+  { field, shapes, trees, tracks, paintSize, atmosphere, pools, start }: GroundOptions,
 ): RideGroundMesh {
   const { terrain, land } = hill;
   const span = hill.meta.trees?.spanM ?? Math.max(terrain.localWidth, terrain.localHeight);
@@ -426,6 +429,7 @@ export function createGround(
     tracksCentre: tracks.centre,
     tracksSpan: tracks.spanM,
     sunDir,
+    pools,
   });
 
   let tiles: TerrainTiles | null = null;

@@ -9,10 +9,13 @@ import { groomingOf } from '../../hill/grooming';
 import { insideOrBy } from '../liftRide';
 import type { Rail } from '../riding';
 import { LineReach } from './lineReach';
+import { paint, type P3, type Shapes } from './lifts/shapes';
 import { besideRun, isPark } from './snowShapes';
 export { distanceToPath } from './lineReach';
 
 const SNOW = new THREE.Color('#eef2fb');
+/** A room with the light on, through its window. */
+const HOME = paint('#f2ad58');
 const WALLS = ['#8b7a70', '#a39789', '#6f7a83', '#8a5f52', '#b0a79a', '#5f6b62', '#7d7468'].map((c) => new THREE.Color(c));
 
 interface Station extends Vec2 {
@@ -116,12 +119,49 @@ export function houseFootprints(hill: Hill): [number, number][][] {
   });
 }
 
+/** A footprint without its first corner said again at its end; null for what is no outline. */
+function cornersOf(footprint: readonly [number, number][]): Vec2[] | null {
+  const ring = footprint.map(([x, z]) => ({ x, z }));
+  if (ring.length > 1 && Math.hypot(ring[0].x - ring[ring.length - 1].x, ring[0].z - ring[ring.length - 1].z) < 0.05) ring.pop();
+  return ring.length < 3 ? null : ring;
+}
+
+const areaOf = (ring: readonly Vec2[]) => ring.reduce((sum, a, i) => sum + (a.x * ring[(i + 1) % ring.length].z - ring[(i + 1) % ring.length].x * a.z) / 2, 0);
+const storeysOf = (area: number, n: number) => (area > 520 ? 5.5 : area < 45 ? 2.4 : 3.1 + ((n * 37) % 10) / 6);
+
+/** The windows with someone home, by night: about half of each house's, the same ones every night. */
+export function houseGlow(footprints: readonly [number, number][][], land: Land, glow: Shapes): void {
+  glow.from(0, 0, 0);
+  footprints.forEach((footprint, n) => {
+    const ring = cornersOf(footprint);
+    if (!ring) return;
+    const area = areaOf(ring);
+    // A shed has no window.
+    if (Math.abs(area) < 45) return;
+    const eave = Math.max(...ring.map((p) => land.elevationAt(p.x, p.z))) + storeysOf(Math.abs(area), n);
+    const outward = area > 0 ? 1 : -1;
+    let w = n * 7;
+    ring.forEach((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      const long = Math.hypot(b.x - a.x, b.z - a.z);
+      const [tx, tz] = [(b.x - a.x) / long, (b.z - a.z) / long];
+      for (let d = 1.6; d + 1.2 < long; d += 3.1) {
+        w += 1;
+        if ((w * 2654435761) % 4294967296 > 4294967296 * 0.45) continue;
+        const [ox, oz] = [tz * outward * 0.04, -tx * outward * 0.04];
+        const at = (along: number, y: number): P3 => [a.x + tx * along + ox, y, a.z + tz * along + oz];
+        const face = [at(d, eave - 1.9), at(d + 1.1, eave - 1.9), at(d + 1.1, eave - 0.9), at(d, eave - 0.9)];
+        glow.face(outward > 0 ? face.reverse() : face, HOME);
+      }
+    });
+  });
+}
+
 export function createHouses(footprints: [number, number][][], land: Land): THREE.Mesh {
   const m = new Mesher();
   footprints.forEach((footprint, n) => {
-    const ring = footprint.map(([x, z]) => ({ x, z }));
-    if (ring.length > 1 && Math.hypot(ring[0].x - ring[ring.length - 1].x, ring[0].z - ring[ring.length - 1].z) < 0.05) ring.pop();
-    if (ring.length < 3) return;
+    const ring = cornersOf(footprint);
+    if (!ring) return;
     let area = 0;
     let longest = 0;
     let ax = 1;
@@ -146,8 +186,7 @@ export function createHouses(footprints: [number, number][][], land: Land): THRE
     const at = (u: number, w: number) => ({ x: (midU + u) * ax - (midW + w) * az, z: (midU + u) * az + (midW + w) * ax });
     const grounds = ring.map((p) => land.elevationAt(p.x, p.z));
     const boxy = area / ((u1 - u0) * (w1 - w0)) > 0.62 && area < 520;
-    const storeys = area > 520 ? 5.5 : area < 45 ? 2.4 : 3.1 + ((n * 37) % 10) / 6;
-    const eave = Math.max(...grounds) + storeys;
+    const eave = Math.max(...grounds) + storeysOf(area, n);
     const wall = WALLS[(n * 31) % WALLS.length];
     ring.forEach((a, i) => {
       const j = (i + 1) % ring.length;

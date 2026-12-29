@@ -64,12 +64,15 @@ The site uses a relative base (`./`) and resolves every hill file from `import.m
 - **Clip** (`Y`): records the 3D canvas to a downloadable WebM (15 s at most).
 - **Times** (`runTimes.ts`, `timesBoard.ts`): a run is timed from its top gate to its foot when it is ridden end to end on the snow; a lift, a respawn or a change of gear gives it up, and straying far or long from the run does too; no best is kept while the tuner is changed. The best for each run, on skis and on a board apart, is kept in this browser with its times on the way down, so the gap to it shows as you ride. A card at the foot gives the time, the place and the top speed; the pause panel lists them all.
 - **Headlamp** (`I`; `world/headlamp.ts`): comes on by itself when the sun is 2° down or lower, and lights the snow, the trees and the flakes in its beam. Off or on by hand, it stays as set.
+- **Lights on the hill** (`world/nightPlan.ts`, `nightLights.ts`, `nightParts.ts`): after dark lift stations and houses are lit, and lamp posts stand along lit runs with their light on the snow. A host chooses which runs with `RideDress.floodlights`: those marked as lit (`RunInfo.lit`, the default), every groomed one, or none. A host that knows where a hill's own posts stand gives them as `Hill.lampPosts`, and then only those are drawn unless every groomed run is asked for; each is turned to the nearest run, as no source says which way it points. Otherwise their places are the game's own. The nearest lamps also light the trees and the rider.
+- **Other people** (`world/others.ts`, `otherPeople.ts`, `figure/otherFigures.ts`): made-up skiers and snowboarders come down the runs, ride the T-bars, chairs and carpets and wait at the foot of the lifts. `RideDress.others` is `some` (the default), `many` or `none`. Where each is depends only on the ride's clock, so a host's own renderer draws the same ones (`OtherPeopleParts`). They step aside from the rider and cannot be run into.
+- **Cabins**: `RideDress.cabin` (`classic` or `panorama`) and `cabinPaint` say how gondola cabins look, at the start (`RideView`'s options) or as it runs (`setDress`).
 - **Stars** (`world/nightSky.ts`, `world/stars.ts`): the 1,267 stars you can see, where they stand over the hill at that hour, when a host gives `RideConditions.stars`; cloud hides them.
 - **Wind** (`breeze.ts`): one wind for the falling snow, the snow thrown up, the sound and the trees, which let their snow down in a gust. It moves nothing that matters to the ride.
 - **Trees.** Brush a branch to hear the needles rustle on that side. A trunk gives a wooden knock or a sharp crack followed by falling snow. The sound depends on how fast you hit the trunk head-on, how much you glance off it and whether the tree is bare. Even with falls turned off you hear the impact. The replay keeps the force and direction of each hit.
 - **Sound.** Press `U` to mute everything. Switch **Wind** off in the pause panel to keep hearing the snow. The browser remembers that choice. The [soft powder recordings](NOTICE.md) follow speed, edge angle, load and sideways slip. Wind fades in between 25 and 50 km/h, eases off in a turn and swells in flight. Hard landings sound louder and deeper. Longer flights add more snow spray on touchdown. The recordings share Cold Smoke’s mixer with the tree and other cues. Its synthesis is the fallback when MP3 decoding is unavailable. Pausing or leaving the window fades the sound out. Music plays if you add some (below).
 - The ride fills the window; the page header and sidebar return with the trail map (`M`, or the map button in the run pill). Top left: pause, run, respawn and map. Top centre: timer. Top right: a round minimap of the same winter map, with the way ahead always up, N just inside its rim, and a red sign towards the nearest lift when none is on it. Bottom left: boost, speed and Wing; Suit, Drink and the score appear only when they apply. Altitude and drop are in the pause panel.
-- Default spawn is **Terrain Park**, or on a hill without one the longest easy run that starts on a slope, so nobody opens the ride standing on a flat (`firstRun.ts`); also starts from a selected run in the trail map ("Ride this run in 3D"), or the planned route ("Ride this route in 3D") with the route shown on the terrain and minimap. A planned ride starts at its route's first run or lift, facing along it.
+- Default spawn is **Terrain Park**, or on a hill without one the longest easy run that starts on a slope, so nobody opens the ride standing on a flat (`firstRun.ts`); also starts from a selected run in the trail map ("Ride this run in 3D"), or the planned route ("Ride this route in 3D") with the route shown on the terrain and minimap. A planned ride starts at its route's first run or lift, facing along it. `rideFromLift` starts at the bottom of a lift, waiting for the next chair, cabin or bar (`RideStartOptions.liftId`).
 
 ### Terrain metadata
 
@@ -296,7 +299,7 @@ What is still not done, for a hill larger than this one or for any hill:
 - **The extracts.** The OSM API's map call stops at 50,000 nodes (Revelstoke's box is 25,708); a larger box needs Overpass. A 1 m DEM over a large hill is read whole into memory; Revelstoke's comes from HRDEM at 4 m.
 - **The trees past the cap.** A square past 8,191 m, or more than the cap, needs tiles of trees, which the format does not have.
 - **The ride's look far off.** Past the run field round the rider (about 300 m ahead) a groomed run is drawn as powder; past 500 m the trees are thinned; the land past 2.6 km is the coarse ground.
-- **Lifts.** How each lift runs (seats, people an hour, minutes, station outlines) is not in the package: PGMaps adds it from its own hill file, and this app on its own draws each lift as is usual for its kind. Stations are not lit at night, and their loading platforms cannot be ridden on.
+- **Lifts.** How each lift runs (seats, people an hour, minutes, station outlines) is not in the package: PGMaps adds it from its own hill file, and this app on its own draws each lift as is usual for its kind. Loading platforms cannot be ridden on.
 
 ## Revelstoke data and provenance
 
@@ -365,7 +368,7 @@ Attribution for every source is embedded in `hill.json` and rendered in the app'
 
 Known rough edges (17 December 2026):
 
-- Lift stations, huts, name boards and run signs are not lit at night.
+- Name boards and run signs are not lit at night.
 - The skis poke through a gondola cabin for a moment as the rider steps in, and a little through its back on the way up. Cabin windows have no glass.
 - Switching the headlamp on for the first time in a ride stops the picture once, for about 0.1 s, while its shaders compile.
 - The phone layouts (the touch controls, the replay and photo bars, the lift button) have been checked on a simulated phone, upright and sideways, not on a real one.

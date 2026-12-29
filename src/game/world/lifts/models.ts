@@ -6,10 +6,32 @@
 
 import type * as THREE from 'three';
 import { CABIN_FLOOR_M, CHAIR_FEET_M } from '../../liftRide';
+import type { CabinDesign, CabinPaint } from '../../rideRenderer';
 import { DARK, GLASS, ORANGE, paint, PALE, Shapes, STEEL, type P3, type Rgb } from './shapes';
 
 const PAD = paint('#3f6f86');
-const CABIN = [paint('#b5402f'), paint('#2f6f7c')] as const;
+const PAINTS: Record<Exclude<CabinPaint, 'mixed'>, Rgb> = {
+  red: paint('#b5402f'),
+  teal: paint('#2f6f7c'),
+  yellow: paint('#d79b1e'),
+  green: paint('#3f7a4c'),
+  white: paint('#e4e8ec'),
+  black: paint('#23272d'),
+};
+/** By night: a cabin's lamp, its walls and seats lit by it, and its windows seen from far off. */
+const CABIN_LAMP = paint('#ffe9c4');
+const LIT_WALL = paint('#b98a55');
+const LIT_WINDOW = paint('#d9a35c');
+
+/** A cabin as it is painted: `mixed` is red on one lift and teal on the next. */
+export interface CabinLook {
+  design: CabinDesign;
+  paint: Exclude<CabinPaint, 'mixed'>;
+}
+export const cabinLook = (index: number, { cabin, cabinPaint }: { cabin: CabinDesign; cabinPaint: CabinPaint }): CabinLook => ({
+  design: cabin,
+  paint: cabinPaint === 'mixed' ? (index % 2 === 0 ? 'red' : 'teal') : cabinPaint,
+});
 
 /** The chair's seat under the rope: half a metre over the feet of who sits on it (`CHAIR_FEET_M`). */
 const SEAT_Y = 0.5 - CHAIR_FEET_M;
@@ -92,48 +114,128 @@ function outline(x: number, z: number, y: number): P3[] {
   return [[a, y, z], [-a, y, z], [-x, y, b], [-x, y, -b], [-a, y, -z], [a, y, -z], [x, y, -b], [x, y, b]];
 }
 
+/** The same with round corners, for the panorama cabin: sixteen points, the flat sides wider than the corners. */
+function rounded(x: number, z: number, y: number): P3[] {
+  const r = 0.5 * Math.min(x, z);
+  const corner = (sx: 1 | -1, sz: 1 | -1): P3[] =>
+    [0, 30, 60, 90].map((degrees) => {
+      const a = (degrees * Math.PI) / 180;
+      return [sx * (x - r + r * Math.sin(a)), y, sz * (z - r + r * Math.cos(a))];
+    });
+  return [...corner(1, 1).reverse(), ...corner(-1, 1), ...corner(-1, -1).reverse(), ...corner(1, -1)];
+}
+
+/** Where a design's walls end and its windows run to. */
+interface Shape {
+  ring: typeof outline;
+  /** Half across, half along and height of the outside: floor, foot, sill, lintel, and the roof's edge and top. */
+  body: readonly (readonly [number, number, number])[];
+  lintel: readonly [number, number, number];
+  roof: readonly (readonly [number, number, number])[];
+  /** Every how many corners a post stands. */
+  post: number;
+  postM: number;
+}
+const SHAPES: Record<CabinDesign, Shape> = {
+  classic: {
+    ring: outline,
+    body: [[0.8, 0.88, -4.48], [0.98, 1.08, -4.1], [1.03, 1.14, -3.36]],
+    lintel: [0.95, 1.04, -2.36],
+    roof: [[0.98, 1.07, -2.4], [0.98, 1.07, -2.28], [0.7, 0.8, -2.04]],
+    post: 1,
+    postM: 0.07,
+  },
+  panorama: {
+    ring: rounded,
+    body: [[0.8, 0.9, -4.5], [1, 1.1, -4.28], [1.06, 1.17, -3.94]],
+    lintel: [0.97, 1.08, -2.3],
+    roof: [[1, 1.11, -2.34], [0.99, 1.1, -2.2], [0.8, 0.9, -2.08], [0.45, 0.5, -2.03]],
+    post: 4,
+    postM: 0.05,
+  },
+};
+
 /** The benches' tops, under the rope. */
 const CABIN_SEAT_Y = 0.46 - CABIN_FLOOR_M;
-const SILL: P3[] = outline(1.03, 1.14, -3.36);
-const LINTEL: P3[] = outline(0.95, 1.04, -2.36);
 
 /**
- * A cabin for eight: a body to the sill, posts, and a roof. Its windows are open, so it can be seen into and out of;
- * a far one's are dark glass.
+ * A cabin for eight: a body to the sill, posts, and a roof. Its windows are left open here, so it can be seen into and
+ * out of (`cabinGlass` closes them where a picture can draw glass); a far one's are dark glass.
  */
-export function cabin(colour: 0 | 1, far = false): THREE.BufferGeometry {
+export function cabin(look: CabinLook, far = false): THREE.BufferGeometry {
   const m = new Shapes();
-  const body = CABIN[colour];
+  const { ring, body, lintel, roof, post, postM } = SHAPES[look.design];
+  const panorama = look.design === 'panorama';
+  const colour = PAINTS[look.paint];
   // Up the outside from a narrow floor to the sill.
-  const shell = [outline(0.8, 0.88, -4.48), outline(0.98, 1.08, -4.1), SILL];
-  const stripe = (i: number): Rgb => (i === 0 ? DARK : body);
+  const shell = body.map((at) => ring(...at));
+  const sill = shell[shell.length - 1];
+  const top = ring(...lintel);
+  const stripe = (i: number): Rgb => (i === 0 ? DARK : colour);
+  const cap = panorama ? colour : PALE;
   if (far) {
-    m.loft([...shell, LINTEL, outline(0.7, 0.8, -2.06)], (i) => (i < 2 ? stripe(i) : i === 2 ? GLASS : PALE), DARK);
+    const [x, z] = panorama ? [0.8, 0.9] : [0.7, 0.8];
+    // From far off eight corners read as sixteen.
+    const plain = panorama ? body.map((at) => outline(...at)) : shell;
+    m.loft([...plain, panorama ? outline(...lintel) : top, outline(x, z, -2.06)], (i) => (i < 2 ? stripe(i) : i === 2 ? GLASS : cap), DARK);
     m.beam([0, 0, 0], [0, -2.1, 0], 0.13, 0.13, DARK);
     return m.geometry();
   }
   m.loft(shell, stripe, DARK, [true, false]);
   // Down the inside to the floor.
-  const inside = [outline(0.97, 1.08, -3.36), outline(0.92, 1.02, -4.28)];
+  const [sx, sz, sy] = body[body.length - 1];
+  const inside = [ring(sx - 0.06, sz - 0.06, sy), ring(0.92, 1.02, -4.28)];
   m.loft(inside, () => PALE, DARK, [false, false]);
   m.slab(outline(0.84, 0.94, 0).map(([x, , z]) => [x, z] as const), -4.36, -CABIN_FLOOR_M, DARK);
   // The sill joins the two.
-  SILL.forEach((p, i) => {
-    const j = (i + 1) % SILL.length;
-    m.face([p, inside[0][i], inside[0][j], SILL[j]], DARK);
+  sill.forEach((p, i) => {
+    const j = (i + 1) % sill.length;
+    m.face([p, inside[0][i], inside[0][j], sill[j]], DARK);
   });
-  SILL.forEach((p, i) => m.beam(p, LINTEL[i], 0.07, 0.07, DARK));
-  m.loft([outline(0.98, 1.07, -2.4), outline(0.98, 1.07, -2.28), outline(0.7, 0.8, -2.04)], (i) => (i === 0 ? DARK : PALE), PALE);
+  sill.forEach((p, i) => {
+    if (i % post === 0 || (post > 1 && i % post === post - 1)) m.beam(p, top[i], postM, postM, DARK);
+  });
+  m.loft(roof.map((at) => ring(...at)), (i) => (i === 0 ? DARK : cap), panorama ? DARK : PALE);
   for (const s of [1, -1]) {
     m.box(0, CABIN_SEAT_Y - 0.05, s * 0.74, 1.6, 0.1, 0.46, PAD);
     m.box(0, CABIN_SEAT_Y + 0.28, s * 0.99, 1.4, 0.4, 0.06, PAD);
     m.box(0, CABIN_SEAT_Y - 0.28, s * 0.86, 1.5, 0.36, 0.08, DARK);
     // Skis and boards ride outside, beside the doors.
-    m.box(s * 1.1, -3.98, 0.62, 0.2, 0.16, 0.6, DARK);
-    m.box(s * 1.1, -3.3, 0.62, 0.16, 0.06, 0.6, DARK);
-    m.box(s * 1.04, -3.72, 0, 0.03, 0.74, 0.05, DARK);
+    m.box(s * (sx + 0.07), -3.98, 0.62, 0.2, 0.16, 0.6, DARK);
+    m.box(s * (sx + 0.07), -3.3, 0.62, 0.16, 0.06, 0.6, DARK);
+    // The seam of the doors, and on the panorama cabin a rail across its glass.
+    if (panorama) m.box(s * (sx - 0.03), -3.2, 0, 0.03, 0.04, 1.5, STEEL);
+    else m.box(s * 1.04, -3.72, 0, 0.03, 0.74, 0.05, DARK);
   }
   hanger(m, -2.02);
+  return m.geometry();
+}
+
+/** A cabin's windows, as one thin skin from its sill to its lintel, for a picture that can draw glass. */
+export function cabinGlass({ design }: CabinLook): THREE.BufferGeometry {
+  const { ring, body, lintel } = SHAPES[design];
+  const m = new Shapes();
+  m.loft([ring(...body[body.length - 1]), ring(...lintel)], () => PALE, PALE, [false, false]);
+  return m.geometry();
+}
+
+/**
+ * What is lit of a cabin by night, drawn without other light: the lamp in its ceiling and its walls and seats lit by it;
+ * of a far one, its windows.
+ */
+export function cabinGlow({ design }: CabinLook, far = false): THREE.BufferGeometry {
+  const { ring, body, lintel } = SHAPES[design];
+  const m = new Shapes();
+  const [x, z, y] = body[body.length - 1];
+  if (far) {
+    m.loft([outline(x + 0.02, z + 0.02, y + 0.1), outline(lintel[0] + 0.02, lintel[1] + 0.02, lintel[2] - 0.08)], () => LIT_WINDOW, LIT_WINDOW);
+    return m.geometry();
+  }
+  m.box(0, lintel[2] - 0.07, 0, 0.9, 0.05, 0.36, CABIN_LAMP);
+  // A lining just inside the walls, which face the riders and so are seen through the far windows.
+  const lining = [ring(x - 0.08, z - 0.08, y), ring(0.9, 1, -4.2)];
+  m.loft(lining, () => LIT_WALL, LIT_WALL, [false, false]);
+  for (const s of [1, -1]) m.box(0, CABIN_SEAT_Y + 0.28, s * 0.95, 1.36, 0.36, 0.03, LIT_WALL);
   return m.geometry();
 }
 

@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { SHADOW_FADE, SUN_DIR } from './light';
+import { POOL_GLSL, type NightLights } from './nightLights';
 
 /** Wider than real corduroy (about 3 cm), so it still reads from a chase camera. */
 const GROOVE_PITCH_M = 0.14;
@@ -28,6 +29,8 @@ export interface SnowTextures {
   tracksSpan: number;
   /** Towards the sun, for the glints; the ride's own when absent. */
   sunDir?: THREE.Vector3;
+  /** The hill's lamps by night, whose light lies on the snow. */
+  pools?: NightLights['uniforms'];
 }
 
 export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial {
@@ -44,6 +47,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
       uTracksCentre: { value: t.tracksCentre },
       uTracksSpan: { value: t.tracksSpan },
       uSunDir: { value: t.sunDir ?? SUN_DIR },
+      ...t.pools,
     });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vSnowPos;')
@@ -57,6 +61,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
         uniform vec2 uFieldSize, uFieldOrigin, uPaintOrigin, uTracksCentre;
         uniform float uPaintSpan, uTracksSpan;
         uniform vec3 uSunDir;
+        ${t.pools ? POOL_GLSL.uniforms : ''}
         float snGroomed, snTrack, snSun, snFirm;
         float snHash(vec2 p) {
           vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -143,6 +148,7 @@ export function createSnowMaterial(t: SnowTextures): THREE.MeshStandardMaterial 
           reflectedLight.indirectDiffuse *= 1.0 - 0.28 * snTrack;
           // Light scattered inside the snow keeps slopes just past the terminator from going flat grey.
           reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.05, 0.03, 0.02) * snSun;
+          ${t.pools ? POOL_GLSL.add : ''}
           // Glints: single crystals that happen to face the sun and the eye.
           if (dist < 22.0) {
             vec3 world = inverseTransformDirection(normal, viewMatrix);

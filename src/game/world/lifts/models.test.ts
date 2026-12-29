@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BufferGeometry } from 'three';
 import { LiftLine } from './liftLine';
-import { cabin, chair, farChair, riddenBar, riddenChair, safetyBar, towBar } from './models';
+import { cabin, cabinGlow, cabinLook, chair, farChair, riddenBar, riddenChair, safetyBar, towBar } from './models';
 import { Shapes } from './shapes';
 import { buildCarpet, buildTerminals } from './terminals';
 import { buildTower } from './towers';
@@ -41,7 +41,8 @@ describe('what hangs from the ropes', () => {
   const { drum, cord, tee } = riddenBar();
   const all: Record<string, BufferGeometry> = {
     chair: chair(4), riddenChair: riddenChair(4), safetyBar: safetyBar(4), farChair: farChair(4),
-    cabin: cabin(0), farCabin: cabin(1, true), towBar: towBar(), drum, cord, tee,
+    cabin: cabin({ design: 'classic', paint: 'red' }), farCabin: cabin({ design: 'classic', paint: 'teal' }, true),
+    panorama: cabin({ design: 'panorama', paint: 'white' }), farPanorama: cabin({ design: 'panorama', paint: 'white' }, true), towBar: towBar(), drum, cord, tee,
   };
 
   it('faces outwards, in few enough triangles', () => {
@@ -51,8 +52,25 @@ describe('what hangs from the ropes', () => {
     }
   });
 
+  it('paints a cabin as chosen, or red and teal in turn', () => {
+    const mixed = { cabin: 'classic', cabinPaint: 'mixed' } as const;
+    expect([0, 1, 2].map((i) => cabinLook(i, mixed).paint)).toEqual(['red', 'teal', 'red']);
+    expect(cabinLook(1, { cabin: 'panorama', cabinPaint: 'yellow' })).toEqual({ design: 'panorama', paint: 'yellow' });
+  });
+
+  it('keeps what is lit of a cabin inside its walls', () => {
+    for (const design of ['classic', 'panorama'] as const) {
+      const look = { design, paint: 'red' } as const;
+      const [walls, lit] = [cabin(look), cabinGlow(look)].map((g) => (g.computeBoundingBox(), g.boundingBox!));
+      for (const axis of ['x', 'y', 'z'] as const) {
+        expect(lit.min[axis], design + axis).toBeGreaterThan(walls.min[axis]);
+        expect(lit.max[axis], design + axis).toBeLessThan(walls.max[axis]);
+      }
+    }
+  });
+
   it('hangs under the rope and passes the towers’ wheels on its left', () => {
-    for (const geometry of [all.chair, all.cabin, all.towBar]) {
+    for (const geometry of [all.chair, all.cabin, all.panorama, all.towBar]) {
       const p = geometry.getAttribute('position');
       for (let i = 0; i < p.count; i++) {
         expect(p.getY(i)).toBeLessThan(0.12);

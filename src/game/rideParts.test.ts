@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { loadHart } from '../hill/hart.fixture';
 import type { PlainMesh } from './rideParts';
-import { clearTrees, LiftCarriers, rideScenery, RiderFigure, routeMesh, SprayPuffs } from './rideParts';
+import { clearTrees, LiftCarriers, NightParts, rideScenery, RiderFigure, routeMesh, SprayPuffs } from './rideParts';
 import { planLifts } from './world/lifts/plan';
-import type { RiderPose } from './rideRenderer';
+import { RIDE_DRESS, type RiderPose } from './rideRenderer';
+import { planNightLamps } from './world/nightPlan';
+import { LiftLine } from './world/lifts/liftLine';
 import { standingTrees } from './world/forest';
 import { snowShapes } from './world/snowShapes';
 
@@ -65,6 +67,50 @@ function wellFormed(mesh: PlainMesh): void {
   if (mesh.instances) expect(mesh.instances.length % 16).toBe(0);
 }
 
+describe('what is lit by night, as an engine is given it', () => {
+  const lifts = planLifts(hill);
+  const world = { lifts, trees: standingTrees(hill) };
+  const on = (frames: Float32Array) => Array.from({ length: frames.length / 16 }, (_, i) => frames[i * 16 + 15]);
+
+  it('puts out the lamps by day and leaves the posts standing', () => {
+    const night = new NightParts(hill, { lifts, lamps: planNightLamps(hill, world, 'groomed') });
+    night.parts.forEach(wellFormed);
+    const [posts, glow, ...far] = night.parts;
+    expect([[posts.id, posts.unlit ?? false], [glow.id, glow.unlit]]).toEqual([['night/posts', false], ['night/glow', true]]);
+    expect(far.every((part) => part.unlit)).toBe(true);
+    expect(on(night.transforms(true)).slice(0, 2)).toEqual([1, 1]);
+    expect(on(night.transforms(false))).toEqual([1, 0, ...far.map(() => 0)]);
+  });
+
+  it('keeps lamps far down the hill in sight, larger the farther, and only by night', () => {
+    const lamps = planNightLamps(hill, world, 'groomed').filter(({ kind }) => kind === 'post');
+    const night = new NightParts(hill, { lifts, lamps });
+    const { x, y, z } = lamps[0].at;
+    const eye = { x, y: y + 200, z };
+    const frames = night.transforms(true, undefined, eye);
+    const sizes = on(frames).flatMap((shown, i) => {
+      if (i < 2 || !shown) return [];
+      const m = frames.subarray(i * 16, i * 16 + 16);
+      return [{ wide: Math.hypot(m[0], m[1], m[2]), off: Math.hypot(m[12] - eye.x, m[13] - eye.y, m[14] - eye.z) }];
+    });
+    expect(sizes.length).toBeGreaterThan(20);
+    for (const { wide, off } of sizes) expect(wide / off).toBeCloseTo(sizes[0].wide / sizes[0].off, 4);
+    expect(on(night.transforms(false, undefined, eye)).slice(2).some(Boolean)).toBe(false);
+  });
+
+  it('lights the nearest cabins where they hang, and only by night', () => {
+    const gondola = new LiftLine({ id: 'g', name: 'G', aerialway: 'gondola', line: [{ x: 0, z: 0 }, { x: 0, z: -900 }] }, { groundAt: () => 0 });
+    const carriers = new LiftCarriers([gondola], RIDE_DRESS);
+    const { x, y, z } = gondola.carrier(2, 9);
+    const view = { eye: { x: x + 4, y, z }, target: { x, y, z }, rider: { x, y, z }, riderInView: true, clock: 9 };
+    const lit = carriers.parts.flatMap((part, i) => (part.unlit ? [i] : []));
+    expect(lit.length).toBeGreaterThan(4);
+    const [dark, bright] = [carriers.transforms(view), carriers.transforms(view, undefined, true)];
+    expect(lit.every((i) => dark[i * 16 + 15] === 0)).toBe(true);
+    expect([...bright.subarray(lit[0] * 16, lit[0] * 16 + 16)]).toEqual([...bright.subarray(0, 16)]);
+  });
+});
+
 describe('the ride scenery as plain meshes', () => {
   const lifts = planLifts(hill);
   const scenery = rideScenery(hill, { shapes, lifts, trees: standingTrees(hill) });
@@ -106,7 +152,7 @@ describe('the ride scenery as plain meshes', () => {
   });
 
   it('puts the nearest bars of the lifts where the clock has them, and the rest nowhere', () => {
-    const carriers = new LiftCarriers(lifts, 10);
+    const carriers = new LiftCarriers(lifts, RIDE_DRESS, 10);
     carriers.parts.forEach(wellFormed);
     const [line] = lifts;
     const { x, y, z } = line.carrier(3, 50);

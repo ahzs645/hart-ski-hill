@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { loadPackage } from './package.fixture';
-import { groupedRuns, hillPlaces, rideAlongRoute } from './places';
+import { groupedRuns, hillPlaces, rideAlongRoute, rideFromLift } from './places';
 import { SkiRouter } from './router';
 
 it.each(['hart-highlands', 'revelstoke'] as const)('starts a planned ride at %s on its first run, facing down it', (id) => {
@@ -16,6 +16,16 @@ it.each(['hart-highlands', 'revelstoke'] as const)('starts a planned ride at %s 
   const length = Math.hypot(way.x, way.z);
   expect(Math.sin(heading!)).toBeCloseTo(way.x / length, 5);
   expect(Math.cos(heading!)).toBeCloseTo(way.z / length, 5);
+});
+
+it('starts a ride up at the bottom of a lift, facing up it', () => {
+  for (const lift of loadPackage('revelstoke').lifts) {
+    const { start, heading, liftId } = rideFromLift(lift);
+    const [bottom, next] = lift.local;
+    expect({ start, liftId }).toEqual({ start: bottom, liftId: lift.id });
+    expect(lift.startElevation).toBeLessThan(lift.endElevation);
+    expect(Math.sin(heading!) * (next.x - bottom.x) + Math.cos(heading!) * (next.z - bottom.z)).toBeGreaterThan(0);
+  }
 });
 
 it.each([['troll', 38], ['revelstoke', 71], ['hart-highlands', 12]] as const)('groups all %s endpoints by piste', (id, count) => {

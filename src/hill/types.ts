@@ -177,6 +177,8 @@ export interface RunInfo {
   moguls?: boolean;
   /** Skied among the trees, ungroomed: its trees stand. */
   gladed?: boolean;
+  /** Mapped as lit after dark. A run without it is not known to be dark. */
+  lit?: boolean;
 }
 
 /** A glade, park or open slope mapped as an area. */

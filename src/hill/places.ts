@@ -4,7 +4,7 @@ import type { RideStartOptions } from '../game/rideView';
 import { DIFFICULTY_ORDER } from './format';
 import type { Hill } from './loadHill';
 import type { SkiRoute } from './router';
-import type { RunInfo, Vec2 } from './types';
+import type { LiftInfo, RunInfo, Vec2 } from './types';
 
 export interface Place {
   id: string;
@@ -120,6 +120,17 @@ export function rideFromRun(run: RunInfo): RideStartOptions {
     heading: headingAlong(run.local),
     runId: run.id,
     label: run.displayName,
+    route: null,
+  };
+}
+
+/** A ride that begins at the bottom of a lift, waiting to go up. */
+export function rideFromLift(lift: LiftInfo): RideStartOptions {
+  return {
+    start: { ...lift.local[0] },
+    heading: headingAlong(lift.local),
+    liftId: lift.id,
+    label: lift.displayName,
     route: null,
   };
 }

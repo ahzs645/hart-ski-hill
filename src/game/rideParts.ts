@@ -13,39 +13,24 @@ import * as THREE from 'three';
 import type { Hill } from '../hill/loadHill';
 import { ROUTE_COLOR } from '../map/mapRenderer';
 import { clothes, piecesOf, type Piece } from './figure/clothes';
+import { LOOKS, Wardrobe } from './figure/otherFigures';
+import { partsOf, readGeometry, shown, thinSolid, type Coloured, type Part, type PlainMesh } from './plainMesh';
 import { Rider, type Gear } from './rider';
-import type { Point3, RiderPose, RideViewpoint, RideWorld } from './rideRenderer';
+import type { Point3, RideDress, RiderPose, RideViewpoint, RideWorld } from './rideRenderer';
 import { createFurniture } from './world/furniture';
 import { shapedSnow, type Surface } from './world/ground';
-import { hang, modelOf, riddenFrames, riddenModels } from './world/lifts/carriers';
+import { heldFrames, hang, modelOf, riddenFrames, riddenModels } from './world/lifts/carriers';
 import type { Carrier, LiftLine } from './world/lifts/liftLine';
 import { createLifts } from './world/lifts/lifts';
+import { riddenBar } from './world/lifts/models';
 import { painted } from './world/lifts/shapes';
+import { lampPosts, nightGlow } from './world/nightParts';
+import { personFrame, STANCES, type OthersShown, type TowedPerson } from './world/others';
 import { createHouses, createRunFurniture, houseFootprints } from './world/village';
 
+export type { PlainMesh } from './plainMesh';
 export { clearTrees } from './world/forest';
 export { SprayPuffs, SPRAY_PUFFS, type SnowKind } from './world/sprayPuffs';
-
-/** A mesh as numbers. */
-export interface PlainMesh {
-  id: string;
-  /** x, y, z for each vertex. */
-  positions: Float32Array;
-  /** A unit normal for each vertex. */
-  normals: Float32Array;
-  /** Linear red, green, blue, 0 to 1, for each vertex: the material's colour baked in. */
-  colors: Float32Array;
-  /** Three for each triangle, counter-clockwise seen from the front. Two-sided materials come with both sides. */
-  indices: Uint32Array;
-  /** 16 numbers for each place it stands, mapping its positions into the hill's frame. Absent: once, as it is. */
-  instances?: Float32Array;
-  /** Drawn in its own colour, without light or shadow. */
-  unlit?: true;
-  /** Its vertices move each pose (the rider's clothes, the wingsuit's cloth): new positions come from `RiderFigure.shapes`. */
-  reshaped?: true;
-  /** 0 to 1. */
-  roughness?: number;
-}
 
 /** How thick a line is drawn as a solid, metres across. */
 const CABLE_M = 0.05;
@@ -53,194 +38,6 @@ const CABLE_M = 0.05;
 const HAUL_ROPE_M = 0.11;
 /** Keep the suspension lines visible from the wider chase camera with the canopy open. */
 const CORD_M = 0.032;
-
-type Coloured = THREE.Material & { color?: THREE.Color; roughness?: number; vertexColors?: boolean };
-
-function materialOf(object: THREE.Mesh | THREE.Line): Coloured {
-  const material = object.material;
-  return (Array.isArray(material) ? material[0] : material) as Coloured;
-}
-
-/** Positions, normals and colours of a geometry as it stands in its own frame, with `matrix` applied when given. */
-function readGeometry(
-  geometry: THREE.BufferGeometry,
-  material: Coloured,
-  tint: THREE.Color | null,
-  matrix: THREE.Matrix4 | null,
-): Omit<PlainMesh, 'id'> {
-  let source = geometry;
-  if (!source.getAttribute('normal')) {
-    source = geometry.clone();
-    source.computeVertexNormals();
-  }
-  const position = source.getAttribute('position') as THREE.BufferAttribute;
-  const normal = source.getAttribute('normal') as THREE.BufferAttribute;
-  const vertexColor = material.vertexColors ? (source.getAttribute('color') as THREE.BufferAttribute | undefined) : undefined;
-  const base = material.color ?? new THREE.Color(1, 1, 1);
-  const count = position.count;
-  const positions = new Float32Array(count * 3);
-  const normals = new Float32Array(count * 3);
-  const colors = new Float32Array(count * 3);
-  const normalMatrix = matrix ? new THREE.Matrix3().getNormalMatrix(matrix) : null;
-  const p = new THREE.Vector3();
-  const n = new THREE.Vector3();
-  for (let i = 0; i < count; i++) {
-    p.fromBufferAttribute(position, i);
-    n.fromBufferAttribute(normal, i);
-    if (matrix) p.applyMatrix4(matrix);
-    if (normalMatrix) n.applyMatrix3(normalMatrix);
-    n.normalize();
-    p.toArray(positions, i * 3);
-    n.toArray(normals, i * 3);
-    let r = base.r;
-    let g = base.g;
-    let b = base.b;
-    if (vertexColor) {
-      r *= vertexColor.getX(i);
-      g *= vertexColor.getY(i);
-      b *= vertexColor.getZ(i);
-    }
-    if (tint) {
-      r *= tint.r;
-      g *= tint.g;
-      b *= tint.b;
-    }
-    colors[i * 3] = r;
-    colors[i * 3 + 1] = g;
-    colors[i * 3 + 2] = b;
-  }
-  const index = source.getIndex();
-  const indices = index ? Uint32Array.from(index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, i) => i);
-  const mesh: Omit<PlainMesh, 'id'> = { positions, normals, colors, indices };
-  if (typeof material.roughness === 'number') mesh.roughness = material.roughness;
-  return material.side === THREE.DoubleSide ? bothSides(mesh) : mesh;
-}
-
-/** A two-sided mesh as one-sided triangles: every triangle again, turned round, on vertices facing the other way. */
-function bothSides<T extends Omit<PlainMesh, 'id'>>(mesh: T): T {
-  const count = mesh.positions.length / 3;
-  const positions = new Float32Array(count * 6);
-  positions.set(mesh.positions);
-  positions.set(mesh.positions, count * 3);
-  const normals = new Float32Array(count * 6);
-  normals.set(mesh.normals);
-  for (let i = 0; i < count * 3; i++) normals[count * 3 + i] = -mesh.normals[i];
-  const colors = new Float32Array(count * 6);
-  colors.set(mesh.colors);
-  colors.set(mesh.colors, count * 3);
-  const indices = new Uint32Array(mesh.indices.length * 2);
-  indices.set(mesh.indices);
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const o = mesh.indices.length + i;
-    indices[o] = mesh.indices[i] + count;
-    indices[o + 1] = mesh.indices[i + 2] + count;
-    indices[o + 2] = mesh.indices[i + 1] + count;
-  }
-  return { ...mesh, positions, normals, colors, indices } as T;
-}
-
-/**
- * A line as a thin solid: a four-sided prism along each segment, `widthM` across. `pairs` reads the
- * points two by two (`LineSegments`); otherwise they run one after another.
- */
-function thinSolid(points: readonly THREE.Vector3[], widthM: number, color: THREE.Color, pairs = false): Omit<PlainMesh, 'id'> {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
-  const half = widthM / 2;
-  const along = new THREE.Vector3();
-  const u = new THREE.Vector3();
-  const v = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  for (let i = pairs ? 0 : 1; i < points.length; i += pairs ? 2 : 1) {
-    const a = pairs ? points[i] : points[i - 1];
-    const b = pairs ? points[i + 1] : points[i];
-    if (!a || !b) continue;
-    along.subVectors(b, a);
-    if (along.lengthSq() < 1e-12) continue;
-    along.normalize();
-    u.crossVectors(along, Math.abs(along.y) < 0.95 ? THREE.Object3D.DEFAULT_UP : new THREE.Vector3(1, 0, 0)).normalize();
-    v.crossVectors(u, along).normalize();
-    for (let k = 0; k < 4; k++) {
-      const angle = (k / 4) * Math.PI * 2;
-      const next = ((k + 1) / 4) * Math.PI * 2;
-      const at = (t: number) => side.copy(u).multiplyScalar(Math.cos(t)).addScaledVector(v, Math.sin(t));
-      const first = positions.length / 3;
-      for (const [end, t] of [[a, angle], [b, angle], [b, next], [a, next]] as const) {
-        const offset = at(t).multiplyScalar(half);
-        positions.push(end.x + offset.x, end.y + offset.y, end.z + offset.z);
-        const facing = at((angle + next) / 2);
-        normals.push(facing.x, facing.y, facing.z);
-      }
-      indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
-    }
-  }
-  const count = positions.length / 3;
-  const colors = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) color.toArray(colors, i * 3);
-  return { positions: Float32Array.from(positions), normals: Float32Array.from(normals), colors, indices: Uint32Array.from(indices) };
-}
-
-/** Whether an object and everything above it, up to `root`, is shown. */
-function shown(object: THREE.Object3D, root: THREE.Object3D): boolean {
-  for (let at: THREE.Object3D | null = object; at; at = at.parent) {
-    if (!at.visible) return false;
-    if (at === root) return true;
-  }
-  return true;
-}
-
-/** The rider's meshes whose vertices move with the pose, by name: `RiderFigure` gives these as shapes. */
-const RESHAPED = new Set(['clothes', 'wingsuit']);
-
-interface Part {
-  object: THREE.Object3D;
-  mesh: Omit<PlainMesh, 'id'>;
-}
-
-/**
- * Every mesh and line under `root`, as numbers. In place (`local` false) each is moved into the
- * root's frame and an instanced mesh keeps its geometry with one matrix for each instance; one with
- * instance colours becomes one mesh for each colour. As parts (`local` true) each keeps its own
- * frame, for a transform each pose.
- */
-function partsOf(root: THREE.Object3D, local: boolean, lineWidthM: number): Part[] {
-  root.updateMatrixWorld(true);
-  const parts: Part[] = [];
-  root.traverse((object) => {
-    if ((local && RESHAPED.has(object.name)) || (!local && !shown(object, root))) return;
-    if (object instanceof THREE.InstancedMesh) {
-      if (local) throw new Error('A moving part cannot be instanced.');
-      const material = materialOf(object);
-      const groups = new Map<string, { tint: THREE.Color | null; matrices: number[] }>();
-      const instance = new THREE.Matrix4();
-      const tint = new THREE.Color();
-      for (let i = 0; i < object.count; i++) {
-        object.getMatrixAt(i, instance);
-        instance.premultiply(object.matrixWorld);
-        if (object.instanceColor) object.getColorAt(i, tint);
-        const key = object.instanceColor ? tint.getHexString() : '';
-        const group = groups.get(key) ?? { tint: object.instanceColor ? tint.clone() : null, matrices: [] };
-        groups.set(key, group);
-        group.matrices.push(...instance.elements);
-      }
-      for (const { tint: colour, matrices } of groups.values()) {
-        parts.push({ object, mesh: { ...readGeometry(object.geometry, material, colour, null), instances: Float32Array.from(matrices) } });
-      }
-    } else if (object instanceof THREE.Mesh) {
-      parts.push({ object, mesh: readGeometry(object.geometry, materialOf(object), null, local ? null : object.matrixWorld) });
-    } else if (object instanceof THREE.Line) {
-      const position = object.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const points = Array.from({ length: position.count }, (_, i) => {
-        const p = new THREE.Vector3().fromBufferAttribute(position, i);
-        return local ? p : p.applyMatrix4(object.matrixWorld);
-      });
-      const color = materialOf(object).color ?? new THREE.Color(0, 0, 0);
-      parts.push({ object, mesh: { ...thinSolid(points, lineWidthM, color, object instanceof THREE.LineSegments), roughness: 0.6 } });
-    }
-  });
-  return parts;
-}
 
 function named(parts: Part[], prefix: string): PlainMesh[] {
   return parts.map(({ object, mesh }, i) => ({ id: `${prefix}/${object.name || object.type.toLowerCase()}-${i}`, ...mesh }));
@@ -378,6 +175,11 @@ export class RiderFigure {
   }
 }
 
+/** How many of the bars other people hold are drawn at once for an engine. */
+const HELD_BARS = 12;
+/** How many cabins of one model are lit at once for an engine: past the nearest few their windows are a pixel. */
+const LIT_CABINS = 16;
+
 /**
  * What moves along the lifts, as numbers for an engine: a few chairs, cabins and bars of each model (`parts`), put each
  * frame on those nearest the eye (`transforms`), and those the rider is on. One not in use has a matrix of zeros.
@@ -385,39 +187,47 @@ export class RiderFigure {
 export class LiftCarriers {
   readonly parts: PlainMesh[] = [];
   private readonly pools: { first: number; size: number; lines: { line: LiftLine; index: number }[] }[] = [];
+  private readonly glows: { first: number; size: number; of: number }[] = [];
   /** The first part of what carries a rider on each lift. */
   private readonly ridden: (number | undefined)[] = [];
+  /** The first of `HELD_BARS` drums, then as many cords and Ts, for the bars other people hold; -1 for none. */
+  private held = -1;
   private readonly at = {} as Carrier;
 
   /** `most`: how many of one model are drawn at once; 48 cost SmartImposter nothing that could be measured (17 December 2026). */
-  constructor(private readonly lifts: readonly LiftLine[], most = 40) {
+  constructor(private readonly lifts: readonly LiftLine[], dress: Pick<RideDress, 'cabin' | 'cabinPaint'>, most = 40) {
     const material = painted(0.55);
-    const add = (id: string, geometry: THREE.BufferGeometry, times = 1) => {
+    const add = (id: string, geometry: THREE.BufferGeometry, times = 1, unlit = false) => {
       const first = this.parts.length;
       const mesh = readGeometry(geometry, material, null, null);
-      for (let i = 0; i < times; i++) this.parts.push({ id: `lift/${id}-${i}`, ...mesh });
+      for (let i = 0; i < times; i++) this.parts.push({ id: `lift/${id}-${i}`, ...mesh, ...(unlit ? { unlit: true as const } : {}) });
       return first;
     };
     const pools = new Map<string, (typeof this.pools)[number] & { ridden?: number }>();
     lifts.forEach((line, index) => {
       if (line.carriers === 0) return;
-      const { key, near } = modelOf(line, index);
+      const { key, near, glow } = modelOf(line, index, dress);
       let pool = pools.get(key);
       if (!pool) {
-        const total = lifts.reduce((sum, other, i) => sum + (other.carriers && modelOf(other, i).key === key ? other.carriers : 0), 0);
+        const total = lifts.reduce((sum, other, i) => sum + (other.carriers && modelOf(other, i, dress).key === key ? other.carriers : 0), 0);
         const size = Math.min(most, total);
         pool = { first: add(key, near(), size), size, lines: [] };
         if (line.kind !== 'gondola') pool.ridden = riddenModels(line).map((geometry, i) => add(`${key}-ridden-${i}`, geometry))[0];
         pools.set(key, pool);
         this.pools.push(pool);
+        // What is lit of the nearest by night: the pool hands its cabins out nearest first.
+        const lit = Math.min(size, LIT_CABINS);
+        if (glow) this.glows.push({ first: add(`${key}-lit`, glow.near(), lit, true), size: lit, of: pool.first });
       }
       pool.lines.push({ line, index });
       this.ridden[index] = pool.ridden;
     });
+    if (lifts.some((line) => line.kind === 'drag'))
+      this.held = Object.entries(riddenBar()).map(([part, geometry]) => add(`held-${part}`, geometry, HELD_BARS))[0];
   }
 
-  /** Sixteen numbers for each part, in the order of `parts`, into the hill's frame. */
-  transforms(view: RideViewpoint, out = new Float32Array(this.parts.length * 16)): Float32Array {
+  /** Sixteen numbers for each part, in the order of `parts`, into the hill's frame. `lit`: whether the cabins' lamps are on. `towed`: the other people on tow bars. */
+  transforms(view: RideViewpoint, out = new Float32Array(this.parts.length * 16), lit = false, towed: readonly TowedPerson[] = []): Float32Array {
     out.fill(0);
     const { eye, target, seat, clock = 0 } = view;
     const [ax, ay, az] = [target.x - eye.x, target.y - eye.y, target.z - eye.z];
@@ -426,6 +236,7 @@ export class LiftCarriers {
       for (const { line, index } of lines) {
         for (let i = 0; i < line.carriers; i++) {
           if (seat?.carrier === i && seat.lift === index && seat.kind !== 'cabin') continue;
+          if (towed.some((one, n) => n < HELD_BARS && one.lift === index && one.carrier === i)) continue;
           const c = line.carrier(i, clock, this.at);
           const [x, y, z] = [c.x - eye.x, c.y - eye.y, c.z - eye.z];
           const away = Math.hypot(x, y, z);
@@ -436,10 +247,103 @@ export class LiftCarriers {
       found.sort((a, b) => a.away - b.away);
       found.slice(0, size).forEach(({ line, i }, n) => hang(line.carrier(i, clock, this.at), out, (first + n) * 16));
     }
+    if (lit) for (const { first, size, of } of this.glows) out.copyWithin(first * 16, of * 16, (of + size) * 16);
+    if (this.held >= 0)
+      towed.slice(0, HELD_BARS).forEach((one, n) =>
+        heldFrames(this.lifts[one.lift], view, one, this.at).forEach(({ elements }, i) => out.set(elements, (this.held + i * HELD_BARS + n) * 16)),
+      );
     if (seat && seat.carrier >= 0 && seat.kind !== 'cabin') {
       const first = this.ridden[seat.lift]!;
       riddenFrames(this.lifts[seat.lift], view, this.at).forEach(({ elements }, i) => out.set(elements, (first + i) * 16));
     }
+    return out;
+  }
+}
+
+/** For an engine: how finely the other people's figures are cut, and how many of each look are shown at once. */
+const PERSON_CELL_M = 0.06;
+const OF_EACH_LOOK = 4;
+
+/**
+ * The other people on the hill, as numbers for an engine: every look in every stance, `OF_EACH_LOOK` times over, put each
+ * frame where `Others.shown` has the nearest. One not in use has a matrix of zeros.
+ */
+export class OtherPeopleParts {
+  readonly parts: PlainMesh[] = [];
+  /** How many people to ask `Others.shown` for: more than are drawn, as looks do not come evenly. */
+  readonly most = LOOKS.length * OF_EACH_LOOK * 2;
+
+  /** `any`: whether there are people at all; without them there is nothing to send. */
+  constructor(any: boolean) {
+    if (!any) return;
+    const wardrobe = new Wardrobe(PERSON_CELL_M);
+    LOOKS.forEach((_, look) => {
+      for (let stance = 0; stance < STANCES; stance++) {
+        const figure = wardrobe.figure(look, stance);
+        for (let i = 0; i < OF_EACH_LOOK; i++) this.parts.push({ id: `other/${look}-${stance}-${i}`, ...figure, roughness: 0.8 });
+      }
+    });
+  }
+
+  transforms({ people }: OthersShown, out = new Float32Array(this.parts.length * 16)): Float32Array {
+    out.fill(0);
+    if (!this.parts.length) return out;
+    const shown = LOOKS.map(() => 0);
+    for (const person of people) {
+      const look = person.look % LOOKS.length;
+      if (shown[look] === OF_EACH_LOOK) continue;
+      personFrame(person, out, ((look * STANCES + person.stance) * OF_EACH_LOOK + shown[look]++) * 16);
+    }
+    return out;
+  }
+}
+
+/** How many far lamps an engine is given as lights of their own, and how wide each is for how far off it is. */
+const FAR_LAMPS = 32;
+const FAR_LAMP_WIDE = 0.0022;
+/** Metres over which one comes in: nearer, the lamp itself is seen. */
+const FAR_LAMP_M = [35, 80] as const;
+
+/**
+ * The lamp posts, and what is lit by night (lamps, stations, huts, windows), as numbers for an engine. Declared as moving
+ * parts that never move, so they can be changed or put out without the scene being sent again. From far off a lamp is less
+ * than a pixel, so the nearest `FAR_LAMPS` of those are each a ball of light that keeps its size on the screen.
+ */
+export class NightParts {
+  readonly parts: PlainMesh[] = [];
+  private readonly posts: Point3[];
+  private readonly balls: number;
+
+  constructor(hill: Hill, world: Pick<RideWorld, 'lifts' | 'lamps'>) {
+    const material = painted();
+    for (const [id, geometry] of [['posts', lampPosts(world.lamps)], ['glow', nightGlow(hill, world)]] as const)
+      if (geometry) this.parts.push({ id: `night/${id}`, ...readGeometry(geometry, material, null, null), ...(id === 'glow' ? { unlit: true as const } : {}) });
+    this.posts = world.lamps.filter(({ kind }) => kind === 'post').map(({ at }) => at);
+    this.balls = this.parts.length;
+    const ball = readGeometry(new THREE.IcosahedronGeometry(1, 1), { color: new THREE.Color('#fff0d6') } as Coloured, null, null);
+    for (let i = 0; i < Math.min(FAR_LAMPS, this.posts.length); i++) this.parts.push({ id: `night/lamp-${i}`, ...ball, unlit: true });
+  }
+
+  /** Sixteen numbers for each part: where it was built, or nothing for what is not lit; the far lamps for an eye at `eye`. */
+  transforms(lit: boolean, out = new Float32Array(this.parts.length * 16), eye?: Point3): Float32Array {
+    out.fill(0);
+    for (let i = 0; i < this.balls; i++) {
+      if (this.parts[i].unlit && !lit) continue;
+      for (const k of [0, 5, 10, 15]) out[i * 16 + k] = 1;
+    }
+    if (!lit || !eye) return out;
+    const [from, to] = FAR_LAMP_M;
+    this.posts
+      .map((at) => ({ at, away: Math.hypot(at.x - eye.x, at.y - eye.y, at.z - eye.z) }))
+      .filter(({ away }) => away > from)
+      .sort((a, b) => a.away - b.away)
+      .slice(0, this.parts.length - this.balls)
+      .forEach(({ at, away }, i) => {
+        const wide = away * FAR_LAMP_WIDE * Math.min(1, (away - from) / (to - from));
+        const first = (this.balls + i) * 16;
+        out[first] = out[first + 5] = out[first + 10] = wide;
+        out.set([at.x, at.y, at.z, 1], first + 12);
+      });
     return out;
   }
 }

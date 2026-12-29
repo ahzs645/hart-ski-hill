@@ -28,11 +28,13 @@ import { browserTimes, placeDown, RunClock, type TimeStore } from './runTimes';
 import { FinishCard, timesRows, writeTimes } from './timesBoard';
 import {
   RIDE_CONDITIONS,
+  RIDE_DRESS,
   RIDE_LAMP,
   RIDE_LENS,
   type LiftSeat,
   type Point3,
   type RideConditions,
+  type RideDress,
   type RideRenderer,
   type RideRendererFactory,
   type RideViewpoint,
@@ -44,22 +46,29 @@ import { SnowThrown, type Throwing } from './snowThrown';
 import { clearTrees, standingTrees } from './world/forest';
 import type { LiftLine } from './world/lifts/liftLine';
 import { planLifts } from './world/lifts/plan';
+import { planNightLamps } from './world/nightPlan';
+import { Others } from './world/others';
 import { createRideGround } from './world/rideGround';
 import { createRideStage } from './world/rideStage';
 import { groomedLines, RunFields } from './world/runField';
 import { shapedHeight, snowShapes, type SnowShape } from './world/snowShapes';
 import { parkRails } from './world/village';
 
-export { linearRgb, RIDE_CONDITIONS, RIDE_LAMP, RIDE_LENS, RIDE_SUN } from './rideRenderer';
+export { CABIN_DESIGNS, CABIN_PAINTS, linearRgb, RIDE_CONDITIONS, RIDE_DRESS, RIDE_LAMP, RIDE_LENS, RIDE_SUN } from './rideRenderer';
+export { lampShare, NIGHT_LAMP, nearestLamps } from './world/nightPlan';
+export { type OthersShown } from './world/others';
 export { siderealDegrees, starsUp } from './world/nightSky';
 export { createRideStage } from './world/rideStage';
-export { clearTrees, LiftCarriers, rideScenery, RiderFigure, routeMesh, SprayPuffs, SPRAY_PUFFS, type PlainMesh } from './rideParts';
+export { clearTrees, LiftCarriers, NightParts, OtherPeopleParts, rideScenery, RiderFigure, routeMesh, SprayPuffs, SPRAY_PUFFS, type PlainMesh } from './rideParts';
 export type { Gear } from './rider';
 export type { ThumbPhase } from './controls';
 export type { RunField } from './world/runField';
 export type {
+  CabinDesign,
+  CabinPaint,
   LinearRgb,
   RideConditions,
+  RideDress,
   Point3,
   RideRenderer,
   RideRendererFactory,
@@ -74,6 +83,8 @@ export interface RideStartOptions {
   start?: Vec2;
   heading?: number;
   runId?: string;
+  /** A lift to be waiting for at `start`, its bottom: the ride opens with the way up. */
+  liftId?: string;
   route?: SkiRoute | null;
   label?: string;
 }
@@ -122,6 +133,8 @@ export interface RideViewOptions {
   renderer?: RideRendererFactory;
   /** The light and weather to start under; the ride's own (`RIDE_CONDITIONS`) when absent. `setConditions` changes it. */
   conditions?: RideConditions;
+  /** How the lifts look and which runs are lit; `RIDE_DRESS` when absent. `setDress` changes it. */
+  dress?: RideDress;
 }
 
 type CameraMode = 'chase' | 'wide' | 'low' | 'side' | 'front' | 'first-person' | 'beside' | 'round';
@@ -379,6 +392,7 @@ export class RideView {
   private photo: PhotoCamera | null = null;
   private photoMoved = true;
   private conditions: RideConditions;
+  private readonly world: RideWorld;
   /** The headlamp as the player set it; null: by the light. */
   private lampSet: boolean | null = null;
   private readonly lampAim = { yaw: 0, pitch: -0.2 };
@@ -653,15 +667,19 @@ export class RideView {
     // The ride and its picture are made from one reading of the hill.
     const fields = new RunFields(groomedLines(hill.runs), hill.terrain.localWidth, hill.terrain.localHeight);
     const surveyedTrees = clearTrees(hill);
+    const dress = options.dress ?? RIDE_DRESS;
+    const stands = { trees: standingTrees(hill, surveyedTrees), lifts: planLifts(hill), shapes: snowShapes(hill.runs) };
     const world: RideWorld = {
       field: fields.field,
       fields,
-      shapes: snowShapes(hill.runs),
       surveyedTrees,
-      trees: standingTrees(hill, surveyedTrees),
+      ...stands,
       rails: parkRails(hill),
-      lifts: planLifts(hill),
+      dress,
+      lamps: planNightLamps(hill, stands, dress.floodlights),
+      others: new Others(hill, stands, dress.others),
     };
+    this.world = world;
     this.shapes = world.shapes;
     this.lifts = world.lifts;
     this.fields = fields;
@@ -792,6 +810,19 @@ export class RideView {
     if (!this.running && this.active) this.draw();
   }
 
+  /** Paints the cabins, lights the runs and brings other people another way from the next picture; the ride carries on where it is. */
+  setDress(dress: RideDress): void {
+    const { world, hill } = this;
+    const was = world.dress;
+    if (was.floodlights === dress.floodlights && was.cabin === dress.cabin && was.cabinPaint === dress.cabinPaint && was.others === dress.others) return;
+    if (was.floodlights !== dress.floodlights) world.lamps = planNightLamps(hill, world, dress.floodlights);
+    if (was.others !== dress.others) world.others = new Others(hill, world, dress.others);
+    world.dress = dress;
+    this.stage.setDress?.();
+    this.photoMoved = true;
+    if (!this.running && this.active) this.draw();
+  }
+
   setRoute(route: SkiRoute | null): void {
     this.route = route;
     this.minimapStill = null;
@@ -859,6 +890,8 @@ export class RideView {
 
     this.spawn = { x: spawn.x, z: spawn.z, heading, label };
     this.resetToSpawn(true);
+    const lift = options.liftId ? this.lifts.findIndex((line) => line.id === options.liftId) : -1;
+    if (lift >= 0) this.boardLift(lift);
     this.showSchoolIfNeeded();
     this.publishControls();
   }
@@ -1638,7 +1671,12 @@ export class RideView {
       this.showToast('No lift nearby');
       return;
     }
-    const lift = new LiftRide(this.lifts[best.index], best.index, this.ground, this.clock);
+    this.boardLift(best.index);
+  }
+
+  /** Has the rider wait for the next chair, cabin or bar of a lift. */
+  private boardLift(index: number): void {
+    const lift = new LiftRide(this.lifts[index], index, this.ground, this.clock);
     this.onLift = lift;
     this.ride.place(this.ride.pos.x, this.ride.pos.z, this.ride.heading);
     this.boosting = false;

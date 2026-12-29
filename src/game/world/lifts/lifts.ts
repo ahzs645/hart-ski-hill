@@ -65,13 +65,22 @@ export function ropeMaterial(least: { value: number }): THREE.MeshStandardMateri
   return material;
 }
 
+/** Whether a hut may stand at a place: clear of the runs' groomed snow and of the houses. */
+function hutRoom(hill: Hill): (p: Vec2) => boolean {
+  const runs = hill.runs.map((run) => ({ reach: new LineReach([run.local], groomingOf(run).halfWidthM + 1) }));
+  const houses = houseFootprints(hill).map((ring) => ring.map(([x, z]) => ({ x, z })));
+  return ({ x, z }) => !runs.some(({ reach }) => reach.near(x, z)) && !houses.some((ring) => insideOrBy(x, z, ring, 3));
+}
+
+/** What is lit at the stations by night: the huts' windows and the lamps under the roofs. */
+export function stationGlow(hill: Hill, lifts: readonly LiftLine[], glow: Shapes): void {
+  buildTerminals(new Shapes(), lifts, hutRoom(hill), glow);
+}
+
 /** `ropeLeast`: see `ropeMaterial`; a picture that cannot widen a rope with distance asks for a thicker one. */
 export function createLifts(hill: Hill, lifts: readonly LiftLine[], ropeLeast = { value: 0 }, ropeM = ROPE_M): THREE.Group {
   const group = new THREE.Group();
   group.name = 'lifts';
-  const runs = hill.runs.map((run) => ({ reach: new LineReach([run.local], groomingOf(run).halfWidthM + 1) }));
-  const houses = houseFootprints(hill).map((ring) => ring.map(([x, z]) => ({ x, z })));
-  const roomFor = ({ x, z }: Vec2) => !runs.some(({ reach }) => reach.near(x, z)) && !houses.some((ring) => insideOrBy(x, z, ring, 3));
   // One mesh a lift, so a lift out of sight is not drawn; the stations are one more, as two lifts may share a hall.
   for (const lift of lifts) {
     const m = new Shapes();
@@ -80,7 +89,7 @@ export function createLifts(hill: Hill, lifts: readonly LiftLine[], ropeLeast = 
     if (!m.empty) group.add(m.mesh('lift-line', painted()));
   }
   const m = new Shapes();
-  buildTerminals(m, lifts, roomFor);
+  buildTerminals(m, lifts, hutRoom(hill));
   if (!m.empty) group.add(m.mesh('lift-stations', painted()));
   const rope = new THREE.Mesh(ropes(lifts, ropeM), ropeMaterial(ropeLeast));
   rope.name = 'lift-ropes';

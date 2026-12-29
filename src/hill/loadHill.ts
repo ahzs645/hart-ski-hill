@@ -46,6 +46,8 @@ export interface Hill {
   roads: RoadInfo[];
   skimap: ResolvedSkimap | null;
   stats: HillStats;
+  /** Where the hill's own lamp posts stand, for a host that knows it: no package says. */
+  lampPosts?: Vec2[];
 }
 
 export interface HillRawBundle {

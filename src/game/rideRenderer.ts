@@ -13,6 +13,8 @@ import type { RideDetail } from './rideQuality';
 import type { Rail } from './riding';
 import type { RunField, RunFields } from './world/runField';
 import type { LiftLine } from './world/lifts/liftLine';
+import type { NightLamp } from './world/nightPlan';
+import type { Others } from './world/others';
 import type { SnowShape } from './world/snowShapes';
 import type { Sight, SnowKind } from './world/sprayPuffs';
 
@@ -84,6 +86,24 @@ export const RIDE_CONDITIONS: RideConditions = {
   moon: { azimuthDegrees: 230, elevationDegrees: 8, strength: 0.85 },
 };
 
+/** The paints a cabin can have. `mixed`: red on one lift and teal on the next. */
+export const CABIN_PAINTS = ['mixed', 'red', 'teal', 'yellow', 'green', 'white', 'black'] as const;
+export type CabinPaint = (typeof CABIN_PAINTS)[number];
+/** `classic`: a body to the elbow, open racks and a pale roof. `panorama`: rounded, glass nearly to the floor. */
+export const CABIN_DESIGNS = ['classic', 'panorama'] as const;
+export type CabinDesign = (typeof CABIN_DESIGNS)[number];
+
+/** What the ride adds to the hill by choice, not from its map: a host offers these, and says so. */
+export interface RideDress {
+  /** Runs with lamp posts by night: those the hill's data marks as lit (`RunInfo.lit`), every groomed one, or none. */
+  floodlights: 'mapped' | 'groomed' | 'none';
+  cabin: CabinDesign;
+  cabinPaint: CabinPaint;
+  /** Other people on the runs and the lifts, made up for company. */
+  others: 'none' | 'some' | 'many';
+}
+export const RIDE_DRESS: RideDress = { floodlights: 'mapped', cabin: 'classic', cabinPaint: 'mixed', others: 'some' };
+
 /** Metres on the hill's own plane: `x` east, `y` up, `z` south. */
 export interface Point3 {
   x: number;
@@ -109,6 +129,10 @@ export interface RideWorld {
   rails: Rail[];
   /** The lifts, as worked out from the map: where they stand, and what moves along them at a moment of the clock. */
   lifts: LiftLine[];
+  /** How the lifts and the runs are dressed, and the lamps and people that go with it; all are replaced by `RideView.setDress`. */
+  dress: RideDress;
+  lamps: NightLamp[];
+  others: Others;
 }
 
 /** How a rider on a lift is carried, and by which of its chairs, cabins or bars (`LiftLine.carrier`). */
@@ -242,6 +266,8 @@ export interface RideRenderer {
   lighten(): boolean;
   /** Draws under other light and weather from the next picture, without starting anything again. */
   setConditions(conditions: RideConditions): void;
+  /** `RideWorld.dress`, `lamps` and `others` have changed: draw them so from the next picture. */
+  setDress?(): void;
   /** On a hill larger than one run field, the field round the rider has moved (`RideWorld.fields`). */
   setField?(field: RunField): void;
   dispose(): void;

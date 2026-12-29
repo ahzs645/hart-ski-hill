@@ -16,6 +16,7 @@ import {
   type RideRendererSetup,
   type RiderPose,
   type RideViewpoint,
+  type RideWorld,
 } from '../rideRenderer';
 import { Atmosphere } from './atmosphere';
 import { cutAllInstances } from './cells';
@@ -26,6 +27,8 @@ import { Headlamp } from './headlamp';
 import type { RunField } from './runField';
 import { Precipitation } from './precipitation';
 import { RideLight } from './light';
+import { NightLights } from './nightLights';
+import { OtherPeople } from './otherPeople';
 import { PostPipeline } from './post';
 import { createSky } from './sky';
 import { SnowSpray } from './spray';
@@ -69,6 +72,9 @@ export class RideStage implements RideRenderer {
   private readonly target = new THREE.Vector3();
   private routeLine: THREE.Line | null = null;
   private readonly moving: MovingLifts;
+  private readonly night: NightLights;
+  private readonly people: OtherPeople;
+  private readonly world: RideWorld;
   /** Metres a lift's rope is drawn wide at least, for each metre away. */
   private readonly ropeLeast = { value: 0 };
   private readonly atmosphere = new Atmosphere();
@@ -101,6 +107,9 @@ export class RideStage implements RideRenderer {
     this.sky = createSky(14000, this.atmosphere);
     this.tracks = lowPower ? new SnowTracks(512, 0.08) : new SnowTracks(1024, 0.045);
 
+    this.night = lowPower
+      ? new NightLights(hill, world, 3, 1024, this.atmosphere.uniforms.uHazeM)
+      : new NightLights(hill, world, 6, 2048, this.atmosphere.uniforms.uHazeM);
     this.ground = createGround(hill, {
       field: world.field,
       shapes: world.shapes,
@@ -108,18 +117,23 @@ export class RideStage implements RideRenderer {
       tracks: this.tracks,
       paintSize: lowPower ? 1024 : 2048,
       atmosphere: this.atmosphere,
+      pools: this.night.uniforms,
     });
-    this.moving = new MovingLifts(world.lifts);
+    this.moving = new MovingLifts(world, this.night.material);
+    this.world = world;
+    this.people = lowPower ? new OtherPeople(18, 20) : new OtherPeople(48, 45);
     const alongRuns = createRunFurniture(hill);
     cutAllInstances(alongRuns, POLE_CELL_M);
     this.scene.add(
       this.sky,
       this.stars.points,
       this.lamp.group,
+      this.night.group,
       this.ground,
       createHouses(houseFootprints(hill), hill.land),
       createLifts(hill, world.lifts, this.ropeLeast),
       this.moving.group,
+      this.people.group,
       alongRuns,
       createFurniture(hill, world),
       this.rider.group,
@@ -129,13 +143,13 @@ export class RideStage implements RideRenderer {
       ? new Forest(world.trees, hill.land, MOBILE_START, MOBILE_FARTHEST_M)
       : new Forest(world.trees, hill.land, { nearM: 130, farM: 2600 });
     this.scene.add(this.forest.group, this.precipitation.group);
-    this.applyConditions();
+    this.applyConditions(conditions);
   }
 
   setConditions(conditions: RideConditions): void {
     if (!this.atmosphere.set(conditions)) return;
     this.stars.set(conditions);
-    this.applyConditions();
+    this.applyConditions(conditions);
     // The long shadows past the live ones are baked for one sun: bake them again when it has moved enough to see.
     if (this.atmosphere.sunDir.distanceTo(this.bakedSun) > BAKE_AGAIN && this.atmosphere.sunDir.y > 0.005) {
       this.ground.rebakeSun(this.atmosphere.sunDir);
@@ -143,8 +157,15 @@ export class RideStage implements RideRenderer {
     }
   }
 
-  private applyConditions(): void {
+  setDress(): void {
+    this.night.build();
+    this.moving.build();
+  }
+
+  private applyConditions(conditions: RideConditions): void {
     const { atmosphere } = this;
+    this.night.setConditions(conditions);
+    this.moving.lit = this.night.lit;
     this.light.apply(atmosphere);
     this.renderer.toneMappingExposure = atmosphere.exposure;
     this.spray.setLight(atmosphere.litShare, atmosphere.sunDir);
@@ -217,7 +238,9 @@ export class RideStage implements RideRenderer {
 
   draw(view: RideViewpoint): void {
     const { eye, target, rider, riderInView, fovDegrees = RIDE_LENS.verticalFovDegrees, lamp } = view;
-    this.moving.update(view);
+    const others = this.world.others.shown(view, this.people.most);
+    this.people.update(others);
+    this.moving.update(view, others.towed);
     if (Math.abs(this.camera.fov - fovDegrees) > 0.02) {
       this.camera.fov = fovDegrees;
       this.camera.updateProjectionMatrix();
@@ -227,6 +250,7 @@ export class RideStage implements RideRenderer {
     this.sky.position.copy(this.camera.position);
     this.stars.follow(this.camera.position, performance.now() / 1000);
     this.lamp.set(lamp);
+    this.night.update(rider);
     this.light.follow(rider.x, rider.y, rider.z);
     // A jump to another place (a respawn, a new run) brings every tile up to date at once.
     const jumped = Math.hypot(rider.x - this.groundAt.x, rider.z - this.groundAt.y) > 200;
@@ -276,6 +300,7 @@ export class RideStage implements RideRenderer {
     });
     this.tracks.texture.dispose();
     this.lamp.dispose();
+    this.night.dispose();
     this.precipitation.dispose();
     this.post.dispose();
     this.renderer.dispose();

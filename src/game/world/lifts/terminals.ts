@@ -6,12 +6,15 @@
 import type { Vec2 } from '../../../hill/types';
 import { letter } from './lettering';
 import type { LiftLine, Terminal } from './liftLine';
-import { CONCRETE, CREAM, DARK, GLASS, ORANGE, paint, PALE, RED, SNOW, STEEL, TIMBER, type P3, type Shapes } from './shapes';
+import { CONCRETE, CREAM, DARK, GLASS, ORANGE, paint, PALE, RED, SNOW, STEEL, TIMBER, Shapes, type P3 } from './shapes';
 
 const SHELL = paint('#d4d9de');
 const TRIM = paint('#3f8793');
 const BELT = paint('#23272c');
 const COVER = paint('#8fa3ad');
+/** What is lit by night, on top of the panes and ceilings it lies on: a room behind glass, and a lamp under a roof. */
+const ROOM = paint('#f0b365');
+const LAMP = paint('#ffe6b8');
 
 export interface End {
   lift: LiftLine;
@@ -92,6 +95,13 @@ function nameBoard(m: Shapes, end: End, y: number, z: number, way: 1 | -1, wide:
   begin(m, end);
 }
 
+/** The operator's hut by night: the light in its windows. */
+function hutLight(glow: Shapes, x: number, z: number): void {
+  const toward = x > 0 ? -1 : 1;
+  glow.box(x + toward * 1.13, 1.55, z, 0.03, 0.8, 1.9, ROOM);
+  for (const s of [1, -1]) glow.box(x, 1.55, z + s * 1.33, 1.4, 0.8, 0.03, ROOM);
+}
+
 /** The operator's hut, its window towards the riders. */
 function hut(m: Shapes, end: End, x: number, z: number): void {
   const base = Math.min(end.ground(x, z), 0) - 0.6;
@@ -114,6 +124,12 @@ function loadLine(m: Shapes, end: End): void {
   m.box(0, 1.5, 0, 0.9, 0.5, 0.04, CREAM);
   letter(m, end.top ? 'UNLOAD' : 'LOAD', 0, 1.5, 0.026, 0.2, 0.74, RED);
   begin(m, end);
+}
+
+/** Lamps in a row under a station's roof, over each side of the rope. */
+function rowOfLamps(glow: Shapes, end: End, y: number): void {
+  for (const s of [1, -1])
+    for (let z = 1.4; z < end.deep - 0.6; z += 3.2) glow.box(s * (end.lift.half + 0.55), y, z, 0.22, 0.05, 1.5, LAMP);
 }
 
 /** A detachable chair's: an arched shell on two legs over the wheel and the tyres. */
@@ -302,15 +318,20 @@ export function buildCarpet(m: Shapes, lift: LiftLine): void {
   }
 }
 
-/** Both ends of every lift with a rope; a hall two lifts share is built once. `roomFor` says whether a hut may stand at a place. */
-export function buildTerminals(m: Shapes, lifts: readonly LiftLine[], roomFor: (p: Vec2) => boolean): void {
+/**
+ * Both ends of every lift with a rope; a hall two lifts share is built once. `roomFor` says whether a hut may stand at a
+ * place. `glow` is given what is lit there by night, as solids of their own.
+ */
+export function buildTerminals(m: Shapes, lifts: readonly LiftLine[], roomFor: (p: Vec2) => boolean, glow = new Shapes()): void {
   const ends = lifts.filter((lift) => lift.kind !== 'carpet').flatMap((lift) => [endOf(lift, false), endOf(lift, true)]);
   const halls: End[][] = [];
   for (const end of ends) {
     const { lift, deep } = end;
     const { half } = lift;
     begin(m, end);
+    begin(glow, end);
     if (lift.kind === 'gondola') {
+      rowOfLamps(glow, end, end.rope + 1.44);
       const shared = halls.find(([other]) => sameHall(other.at.outline, end.at.outline));
       if (shared) shared.push(end);
       else halls.push([end]);
@@ -323,16 +344,24 @@ export function buildTerminals(m: Shapes, lifts: readonly LiftLine[], roomFor: (
       .find(([x, z]) => roomFor(placeOf(end, x, z)));
     if (lift.kind === 'drag') {
       dragEnd(m, end);
+      glow.box(0, end.rope + 0.12, 0.55, 0.5, 0.14, 0.3, LAMP);
     } else {
       platform(m, end, -half - 2, half + 2, -half - 1.5, Math.max(6, Math.min(deep, 9)));
       bullwheel(m, half, end.rope);
       if (lift.detachable) {
         tyres(m, end, end.rope);
         shell(m, end);
-      } else openWheel(m, end);
+        rowOfLamps(glow, end, end.rope + 0.09);
+      } else {
+        openWheel(m, end);
+        glow.box(0, end.rope + 0.66, 1.75, 0.6, 0.14, 0.3, LAMP);
+      }
       loadLine(m, end);
     }
-    if (hutAt) hut(m, end, hutAt[0], hutAt[1]);
+    if (hutAt) {
+      hut(m, end, hutAt[0], hutAt[1]);
+      hutLight(glow, hutAt[0], hutAt[1]);
+    }
   }
   for (const group of halls) {
     begin(m, group[0]);

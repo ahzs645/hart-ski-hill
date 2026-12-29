@@ -15,7 +15,7 @@ type Sky = { zenith: string; mid: string; horizon: string; haze: string };
 
 /** The sky dome's colours for a sun at each height, from night to a high sun; the morning row is the ride's own. */
 const SKIES: ReadonlyArray<{ at: number; sky: Sky }> = [
-  { at: -12, sky: { zenith: '#0a1123', mid: '#111a32', horizon: '#1c2741', haze: '#172039' } },
+  { at: -12, sky: { zenith: '#14234a', mid: '#253a68', horizon: '#435183', haze: '#22365f' } },
   { at: -3, sky: { zenith: '#232a55', mid: '#6b5a8a', horizon: '#e58a62', haze: '#9a7690' } },
   { at: 8, sky: { zenith: PALETTE.zenith, mid: PALETTE.mid, horizon: PALETTE.horizon, haze: PALETTE.haze } },
   { at: 22, sky: { zenith: '#4f86cf', mid: '#9fc2ea', horizon: '#dce8f3', haze: '#cfdbe8' } },
@@ -26,8 +26,11 @@ const OVERCAST: Sky = { zenith: '#9ca2ac', mid: '#b4b9c2', horizon: '#c7cbd2', h
 const SUN_INTENSITY = 5.2;
 const SKY_INTENSITY = 1.75;
 /** The moon's light at full strength on a clear night, and its colour: cool, as the eye sees by night. */
-const MOON_INTENSITY = 0.85;
-const MOON_COLOR = new THREE.Color(0.62, 0.72, 1);
+const MOON_INTENSITY = 0.75;
+const MOON_COLOR = new THREE.Color(0.36, 0.55, 1);
+/** The night's own light, from the sky and back off the snow: blue, so what a lamp lights stands out warm. */
+const NIGHT_SKY_LIGHT = new THREE.Color(0.2, 0.36, 0.85);
+const NIGHT_SNOW_LIGHT = new THREE.Color(0.2, 0.32, 0.7);
 /** The ride's own exposure, and how far it opens by night, as an eye used to the dark. */
 const EXPOSURE = 0.92;
 const NIGHT_OPENING = 0.2;
@@ -97,6 +100,8 @@ export class Atmosphere {
       ground.g * Math.min(1.6, this.skyLight.g / ownSky.g),
       ground.b * Math.min(1.6, this.skyLight.b / ownSky.b),
     );
+    this.skyLight.lerp(NIGHT_SKY_LIGHT, night);
+    this.groundLight.lerp(NIGHT_SNOW_LIGHT, night);
     const day = smooth(el, -12, 2);
     this.sunIntensity = moon ? MOON_INTENSITY * moonLight : SUN_INTENSITY * smooth(el, -1, 3) * (1 - 0.92 * cloud);
     // Cloud brightens the sky's light by day and darkens it by night; a moonlit sky lends a little of its own.

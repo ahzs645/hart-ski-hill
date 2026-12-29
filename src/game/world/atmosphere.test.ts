@@ -50,7 +50,9 @@ describe('the ride’s light and air', () => {
     const moonless = at({ sun: { azimuthDegrees: 0, elevationDegrees: -30 }, moon: undefined });
     expect(moonless.sunIntensity).toBe(0);
     expect(moonless.uniforms.uSunShow.value).toBe(0);
-    expect(moonless.zenith.r + moonless.zenith.g + moonless.zenith.b).toBeLessThan(0.03);
+    // A deep blue, not black: the lit runs are read against it.
+    expect(moonless.zenith.r + moonless.zenith.g + moonless.zenith.b).toBeLessThan(0.1);
+    expect(moonless.zenith.b).toBeGreaterThan(moonless.zenith.r * 4);
     const night = at({ sun: { azimuthDegrees: 0, elevationDegrees: -30 }, moon });
     // The light comes from the south, 44° up, cool, and the moon shows.
     expect(night.sunDir.z).toBeGreaterThan(0.6);
