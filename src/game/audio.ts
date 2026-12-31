@@ -4,6 +4,7 @@
  * All effects run through Cold Smoke's mixer (MIT, Copyright (c) 2026 Huisky, NOTICE.md).
  */
 
+import type { Breath } from './breath';
 import { prepareSnowSound, SnowSound } from './snowSound';
 import type { SoundFrame } from './coldSmokeSound';
 import type { Touchdown, TreeHit } from './riding';
@@ -19,6 +20,7 @@ export class RideAudio {
   private paused = false;
   private away = false;
   private disposed = false;
+  private breaths = 0;
 
   /** `music`: addresses of tracks, played in turn. */
   constructor(private readonly music: readonly string[] = []) {
@@ -133,6 +135,22 @@ export class RideAudio {
     this.snow?.pass(side, close, speed);
   }
 
+  breath({ kind, hard }: Breath, within: boolean): void {
+    // From outside it is somebody else's, a few metres off. In is quieter than out.
+    const loud = (kind === 'in' ? 0.55 : 1) * (0.12 + 0.62 * hard) * (within ? 1 : 0.28);
+    this.breaths += 1;
+    this.snow?.breath(kind, loud, (this.breaths * 0.618) % 1);
+  }
+
+  /** Snow off a tree a gust has shaken, `awayM` metres off. */
+  shed(side: number, awayM: number): void {
+    this.snow?.shed(side, 0.9 / (1 + (awayM / 11) ** 2));
+  }
+
+  muffle(deep: number): void {
+    this.snow?.muffle(deep);
+  }
+
   pole(): void {
     this.snow?.pole();
   }
@@ -203,6 +221,7 @@ export class RideAudio {
     this.snow = new SnowSound(ctx, this.quiet, this.wind);
     // Keep the synthesized instrument on devices without an MP3 decoder.
     void this.snow.loadPowder().catch(() => undefined);
+    void this.snow.loadBreath().catch(() => undefined);
 
     // Boost rumble.
     const boostSource = ctx.createBufferSource();

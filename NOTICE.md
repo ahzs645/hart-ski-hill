@@ -63,6 +63,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## First Tracks
+
+https://github.com/RWitzner/first-tracks-ski-film. Copyright (c) 2026 Robin Witzner. MIT licence, in full below.
+
+| Here | From First Tracks | What |
+| --- | --- | --- |
+| `src/game/firstPerson.ts` | `src/film/rig.py` (`lookout`) | Written after: a head that lays over late, looks ahead and nods at a landing, and the nod's numbers |
+| `src/game/powderSink.ts` | `src/film/ride.py` (`deq`) | Ported: how deep the gear settles at a speed |
+| `src/game/autopilot.ts` | `src/film/ride.py` (the turn plan, `skid`) | Written after: turns no two of which are alike, and speed lost in short checks |
+| `src/game/powderSound.ts` | `src/audio/forest.py` | Written after: a few short echoes off the trunks, and snow coming off a tree |
+| `src/game/breath.mp3` | `src/audio/body.py` (`one_breath`) | Three breaths rendered with it, unchanged but for their format. They are synthesized there, not recorded. |
+
+```
+MIT License
+
+Copyright (c) 2026 Robin Witzner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Bright Star Catalogue
 
 `src/game/world/starTable.ts` holds the places, brightness and colour of 1,267 stars (to magnitude 4.8) from the *Bright Star Catalogue, 5th Revised Ed. (Preliminary Version)*, D. Hoffleit and W. H. Warren Jr., 1991, catalogue V/50 of the CDS, Strasbourg.

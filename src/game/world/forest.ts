@@ -13,6 +13,7 @@
 
 import * as THREE from 'three';
 import type { Hill } from '../../hill/loadHill';
+import type { BareCrown } from '../rideRenderer';
 import type { TreeSpecies } from '../../hill/forestZones';
 import type { LiftInfo, Vec2 } from '../../hill/types';
 import type { HillTree, Land } from '../../terrain/surroundings';
@@ -38,10 +39,19 @@ function createTreeMaterial(rider: { value: THREE.Vector3 }): THREE.MeshStandard
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uRider = rider;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 aSnow;\nvarying vec2 vTreeSnow;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTreeSnow = aSnow;');
+      .replace('#include <common>', '#include <common>\nattribute vec2 aSnow;\nattribute vec2 aBare;\nvarying vec2 vTreeSnow;\nvarying vec3 vTreeBare;')
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */ `#include <begin_vertex>
+        vTreeSnow = aSnow;
+        // How far below the top of what is bare, metres, how much of it is, and which way round the trunk.
+        vTreeBare = vec3(0.0);
+        #ifdef USE_INSTANCING
+          vTreeBare = vec3(aBare.x - (instanceMatrix * vec4(position, 1.0)).y, aBare.y, atan(position.z, position.x));
+        #endif`,
+      );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vTreeSnow;\nuniform vec3 uRider;')
+      .replace('#include <common>', '#include <common>\nvarying vec2 vTreeSnow;\nvarying vec3 vTreeBare;\nuniform vec3 uRider;')
       .replace(
         '#include <color_fragment>',
         /* glsl */ `#include <color_fragment>
@@ -55,6 +65,9 @@ function createTreeMaterial(rider: { value: THREE.Vector3 }): THREE.MeshStandard
         }
         // The snow line falls part-way across a face, so the branch tips stay green.
         float treeSnow = smoothstep(0.22, 0.3, vTreeSnow.x) * step(0.5, vTreeSnow.y);
+        // Where the snow has been knocked off, clumps of it are left here and there.
+        float clump = 0.5 + 0.25 * (sin(vTreeBare.z * 5.0 + vTreeBare.x * 3.1) + sin(vTreeBare.z * 11.0 - vTreeBare.x * 7.3));
+        treeSnow *= 1.0 - smoothstep(-0.25, 0.25, vTreeBare.x) * smoothstep(clump - 0.12, clump + 0.12, vTreeBare.y);
         diffuseColor.rgb = mix(diffuseColor.rgb, ${SNOW}, treeSnow * 0.92);`,
       );
   };
@@ -87,6 +100,10 @@ const treeRoll = (tree: HillTree, i: number) => Math.abs(Math.sin(i * 91.7 + tre
 
 interface Stand {
   near: THREE.InstancedMesh;
+  /** For each tree drawn near: how high it is bare to, and how much of its snow is gone. */
+  bare: THREE.InstancedBufferAttribute;
+  /** Which tree of the stand each of those is. */
+  drawn: number[];
   /** The ring round the rider, then the slices past it. */
   far: Slice[];
   farMatrices: THREE.InstancedInterleavedBuffer;
@@ -140,6 +157,8 @@ export class Forest {
   private readonly toView = new THREE.Matrix4();
   /** Kinds still to bring up to date since the rider last moved far enough, one a frame. */
   private pending: Stand[] = [];
+  /** The trees whose snow has come off, by where they stand. */
+  private crowns = new Map<string, BareCrown>();
 
   constructor(trees: HillTree[], land: Land, reach: { nearM: number; farM: number }, maxFarM = reach.farM) {
     this.group.name = 'forest';
@@ -185,8 +204,15 @@ export class Forest {
       const modelWidth = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
       // Room for every tree of the kind, or, thinned, for its part of the far budget and its nearest.
       const far = this.share < 1 ? Math.min(n, Math.ceil((FAR_MOST * 1.25 * n) / trees.length)) : n;
+      const nearest = this.share < 1 ? Math.min(n, 12_000) : n;
+      // The model's own numbers, with room beside them for what is bare of each tree.
+      const nearGeometry = new THREE.BufferGeometry().copy(model.geometry);
+      const bare = new THREE.InstancedBufferAttribute(new Float32Array(nearest * 2), 2).setUsage(THREE.DynamicDrawUsage);
+      nearGeometry.setAttribute('aBare', bare);
       const stand: Stand = {
-        near: new THREE.InstancedMesh(model.geometry, material, this.share < 1 ? Math.min(n, 12_000) : n),
+        near: new THREE.InstancedMesh(nearGeometry, material, nearest),
+        bare,
+        drawn: [],
         far: Array.from({ length: WEDGES + 1 }, () => ({ mesh: new THREE.InstancedMesh(model.farGeometry, material, 0), corners: [] })),
         farMatrices: new THREE.InstancedInterleavedBuffer(new Float32Array(far * 16), 16).setUsage(THREE.DynamicDrawUsage),
         farTints: new THREE.InstancedInterleavedBuffer(new Float32Array(far * 3), 3).setUsage(THREE.DynamicDrawUsage),
@@ -247,6 +273,23 @@ export class Forest {
     this.lastX = Infinity;
   }
 
+  /** The trees nearest the rider whose snow has come off, instead of those before. */
+  setBare(crowns: readonly BareCrown[]): void {
+    this.crowns = new Map(crowns.map((crown) => [placeKey(crown.x, crown.z), crown]));
+    for (const stand of this.stands) this.bareIn(stand);
+  }
+
+  /** Writes down what is bare of each tree a stand draws near. */
+  private bareIn({ x, z, bare, drawn }: Stand): void {
+    const values = bare.array as Float32Array;
+    drawn.forEach((tree, slot) => {
+      const crown = this.crowns.size ? this.crowns.get(placeKey(x[tree], z[tree])) : undefined;
+      values[slot * 2] = crown?.topY ?? 0;
+      values[slot * 2 + 1] = crown?.share ?? 0;
+    });
+    send(bare, drawn.length * 2);
+  }
+
   /** Keeps the rider at `target` in sight of the camera. */
   keepInSight(camera: THREE.Camera, target: THREE.Vector3 | null): void {
     camera.updateMatrixWorld();
@@ -299,6 +342,7 @@ export class Forest {
       const most = s.farMatrices.count;
       let near = 0;
       let far = 0;
+      s.drawn.length = 0;
       for (const { trees } of this.cellsInReach(s, this.lastX, this.lastZ)) {
         for (const i of trees) {
           const dx = s.x[i] - this.lastX;
@@ -309,6 +353,7 @@ export class Forest {
             if (near >= s.near.instanceMatrix.count) continue;
             nearMatrices.set(s.matrices.subarray(i * 16, i * 16 + 16), near * 16);
             nearTints.set(s.tints.subarray(i * 3, i * 3 + 3), near * 3);
+            s.drawn.push(i);
             near++;
           } else if (far < most && (d < THIN_PAST_M || s.rolls[i] < this.share)) {
             slices[sliceOf(dx, dz)].push(i);
@@ -319,6 +364,7 @@ export class Forest {
       s.near.count = near;
       send(s.near.instanceMatrix, near * 16);
       send(s.near.instanceColor!, near * 3);
+      this.bareIn(s);
       const matrices = s.farMatrices.array as Float32Array;
       const tints = s.farTints.array as Float32Array;
       let slot = 0;
@@ -345,6 +391,9 @@ export class Forest {
     }
   }
 }
+
+/** A tree by where it stands, to the precision the stands keep it in. */
+const placeKey = (x: number, z: number) => `${Math.fround(x)},${Math.fround(z)}`;
 
 /** Points a slice's mesh at its trees in the stand's buffers. New attributes: three.js reads an old one's offset once. */
 function place(mesh: THREE.InstancedMesh, { farMatrices, farTints }: Stand, first: number, count: number): void {

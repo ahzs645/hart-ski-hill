@@ -108,7 +108,10 @@ export class Motion {
 
     if (s.push > 0) this.stroke = s.push;
     const poled = s.poled ?? 9;
-    const plant = gear === 'skis' && s.pole && poled < 0.32 ? s.pole * clamp(1.1 - s.speed / 40, 0.45, 1) : 0;
+    const own = share(s.fromHead ?? false);
+    // Seen from the rider's own eyes the hand that touched the snow stays up longer, and falls back under the picture.
+    const touching = poled < 0.32 ? 1 : own * smooth(0.75, 0.42, poled);
+    const plant = gear === 'skis' && s.pole && touching ? s.pole * clamp(1.1 - s.speed / 40, 0.45, 1) * touching : 0;
     const downLeft = s.down ?? (s.fallen ? 1 : 0);
     return {
       lean: go('lean', s.lean * back, 16),
@@ -128,7 +131,8 @@ export class Motion {
       rail: go('rail', share(s.onRail ?? false), 10),
       push: go('push', share(s.push > 0), 10),
       stroke: this.stroke,
-      plant: go('plant', plant, 17),
+      plant: go('plant', plant, own ? 13 : 17),
+      own,
       ease,
       breath: breathing * (0.3 + 0.7 * ease),
       shift: go('shift', shift, 2.4) * ease,

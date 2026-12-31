@@ -12,12 +12,18 @@ import type { Vec2 } from '../hill/types';
 import { DEFAULT_LAYER_STATE, LIFT_COLOR, MapRenderer } from '../map/mapRenderer';
 import { groomingOf } from '../hill/grooming';
 import { RideAudio } from './audio';
+import { Autopilot, legsOfRoute, legsOfRun, type WatchLeg } from './autopilot';
+import { BareCrowns } from './bareCrowns';
+import { Breathing } from './breath';
 import { RideControls, type ThumbButton, type ThumbPhase } from './controls';
 import { LiftRide } from './liftRide';
 import { mapWindow, type MapWindow } from './minimapWindow';
+import { FirstPerson, headLens, HEAD_NEAR_M, type HeadView } from './firstPerson';
 import { firstRun } from './firstRun';
+import { GogglesPane, GogglesSnow } from './gogglesSnow';
 import { PhotoBar, pictureOf, saveFile } from './photoBar';
 import { PhotoCamera } from './photoCamera';
+import { PowderSink } from './powderSink';
 import { besideTheRun, Recording, type Felt, type Moment } from './recording';
 import { ReplayBar, REPLAY_RATES } from './replayBar';
 import { mobilePixelRatio, RideQuality } from './rideQuality';
@@ -32,6 +38,7 @@ import {
   RIDE_LAMP,
   RIDE_LENS,
   type LiftSeat,
+  type RiderPose,
   type Point3,
   type RideConditions,
   type RideDress,
@@ -40,7 +47,7 @@ import {
   type RideViewpoint,
   type RideWorld,
 } from './rideRenderer';
-import { BOUGHS_M, jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideTuning, type Surface } from './riding';
+import { BOUGHS_M, jumpCharge, MAX_SPEED, Riding, type FallCause, type RideEvent, type RideGround, type RideInput, type RideTuning, type Surface } from './riding';
 import { breezeAt } from './breeze';
 import { SnowThrown, type Throwing } from './snowThrown';
 import { clearTrees, standingTrees } from './world/forest';
@@ -64,6 +71,7 @@ export type { Gear } from './rider';
 export type { ThumbPhase } from './controls';
 export type { RunField } from './world/runField';
 export type {
+  BareCrown,
   CabinDesign,
   CabinPaint,
   LinearRgb,
@@ -87,6 +95,8 @@ export interface RideStartOptions {
   liftId?: string;
   route?: SkiRoute | null;
   label?: string;
+  /** To be watched: the rider goes down the run, or along the route, by themselves until the player steers. */
+  watch?: boolean;
 }
 
 export type RideAction = 'respawn' | 'camera' | 'map' | 'gear' | 'lift' | 'replay' | 'photo' | 'lamp' | 'falls' | 'sound' | 'wind' | 'pause';
@@ -162,6 +172,15 @@ const REPLAY_OPENS_S = 30;
 const REPLAY_STEP_S = 2;
 /** The widest picture saved, in pixels. */
 const PICTURE_WIDE_PX = 3840;
+/** Within this of a tree run into, the tree is that one, metres. */
+const HIT_REACH_M = 1.5;
+/** How high a rider's shoulders and arms take the snow off the branches, metres. */
+const BRUSHED_M = 2.1;
+/** How much of its snow a tree loses to a gust, and to somebody running into it. */
+const GUST_BARES = 0.6;
+const HIT_BARES = 0.92;
+/** A landing harder than this puts snow on the goggles, m/s. */
+const SPLASH_MPS = 3.5;
 /** A trunk closer than this going by is heard, metres. */
 const PASS_M = 5;
 type AbilityKey = 'wing' | 'suit' | 'drink';
@@ -220,6 +239,8 @@ const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi 
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 /** How hard it blows, for the ear: 1 a still day. */
 const windOf = ({ weather }: RideConditions) => (weather === 'snow' ? 1.9 : weather === 'rain' ? 1.6 : weather === 'overcast' ? 1.2 : 1);
+/** How bright snow on the goggles is, 0 to 1. */
+const daylightIn = ({ sun }: RideConditions) => clamp((sun.elevationDegrees + 7) / 13, 0.06, 1);
 /** Clear and by day: crystals hang in the air. */
 const glittersIn = ({ weather, sun }: RideConditions) => weather === 'clear' && sun.elevationDegrees > -1;
 /** Moves a point a share `t` of the way to another: all the way at 1. */
@@ -359,6 +380,19 @@ export class RideView {
   private readonly seen = { eye: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: 0 } };
   private lens: number = RIDE_LENS.verticalFovDegrees;
   private readonly steadyLens = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private readonly firstPerson = new FirstPerson('board', this.steadyLens);
+  /** What the rider's own eyes see; kept only while the picture is theirs. */
+  private head: HeadView | null = null;
+  private readonly sink = new PowderSink();
+  private readonly goggles = new GogglesSnow();
+  private readonly gogglesPane = new GogglesPane();
+  private splashed = 0;
+  private readonly breathing = new Breathing();
+  private readonly bare = new BareCrowns();
+  private bareWait = 0;
+  /** Rides by itself while it is there. */
+  private autopilot: Autopilot | null = null;
+  private watched: WatchLeg[] = [];
   /** How fast time runs: slower through a big jump, and for a moment after a pause. */
   private pace = 1;
   private picksUp = 1;
@@ -586,6 +620,7 @@ export class RideView {
     };
 
     this.canvas = q<HTMLCanvasElement>('.ride-canvas');
+    this.canvas.after(this.gogglesPane.element);
     this.hudSpeed = q<HTMLElement>('.hud-speed-value');
     this.hudTimer = q<HTMLElement>('.hud-timer-value');
     this.hudAltitude = q<HTMLElement>('.hud-alt-value');
@@ -749,6 +784,7 @@ export class RideView {
 
   private setGear(gear: Gear): void {
     this.stage.setGear(gear);
+    this.firstPerson.setGear(gear);
     this.ride.gear = gear;
     this.hudGear.textContent = gear === 'board' ? 'Snowboard' : 'Skis';
     this.brakeHelp.forEach((el) => {
@@ -889,7 +925,11 @@ export class RideView {
     if (heading === undefined) heading = 0;
 
     this.spawn = { x: spawn.x, z: spawn.z, heading, label };
+    this.watched = !options.watch ? []
+      : options.route ? legsOfRoute(this.hill, options.route)
+      : legsOfRun(this.hill, options.runId ?? firstRun(this.hill)?.id ?? '');
     this.resetToSpawn(true);
+    this.watch();
     const lift = options.liftId ? this.lifts.findIndex((line) => line.id === options.liftId) : -1;
     if (lift >= 0) this.boardLift(lift);
     this.showSchoolIfNeeded();
@@ -900,8 +940,47 @@ export class RideView {
     if (this.replayMode) this.exitReplay();
     this.forgetLift();
     if (this.lying) this.lying = false;
+    const watching = this.autopilot !== null;
     this.resetToSpawn(false);
     this.showToast(`Respawn: ${this.spawn.label || 'hill'}`);
+    if (watching) this.watch();
+  }
+
+  /** Sets the rider off by themselves along what was asked for, if anything was. */
+  private watch(): void {
+    if (this.watched.length === 0) return;
+    this.autopilot = new Autopilot(this.watched, this.ground);
+    this.showToast(this.touch ? 'Watching — steer to take over' : 'Watching — A, D or arrows to take over');
+  }
+
+  /** The player has it from here. */
+  private takeOver(message = 'Yours to ride'): void {
+    if (!this.autopilot) return;
+    this.autopilot = null;
+    // No best time for a run somebody else began.
+    this.runClock.stop();
+    this.showToast(message);
+    this.showSchoolIfNeeded();
+  }
+
+  /** What the rider does by themselves this moment; nothing when they are put elsewhere or are done. */
+  private piloted(dt: number): RideInput | null {
+    const { autopilot, ride } = this;
+    if (!autopilot) return null;
+    const next = autopilot.next(dt, ride);
+    if (next.kind === 'input') return next.input;
+    if (next.kind === 'lift') {
+      const index = this.lifts.findIndex((line) => line.id === next.id);
+      if (index >= 0) this.boardLift(index);
+      else autopilot.leftLift();
+    } else if (next.kind === 'put') {
+      ride.place(next.x, next.z, next.heading);
+      this.lastTrack = null;
+      this.updateSkierTransform(0);
+      this.snapCamera();
+      if (next.why === 'foot') this.showToast('On foot to the next part');
+    } else this.takeOver('That was it — ride on, or R to see it again');
+    return null;
   }
 
   private resetToSpawn(resetTimer: boolean): void {
@@ -918,10 +997,15 @@ export class RideView {
       this.abilities[key].cooldown = 0;
     }
     this.lastTrack = null;
+    this.autopilot = null;
     this.runClock.stop();
     this.stage.clearSnow();
+    this.goggles.clear();
+    this.surface = this.ground.surfaceAt(this.spawn.x, this.spawn.z);
     if (resetTimer) this.stage.clearTracks();
     if (resetTimer) {
+      this.bare.clear();
+      this.bareWait = 0;
       this.elapsed = 0;
       this.started = false;
       this.maxDrop = 0;
@@ -1266,14 +1350,25 @@ export class RideView {
   cycleCamera(): void {
     const cameras = this.replayMode ? REPLAY_CAMERAS : CAMERAS;
     this.setCamera(cameras[(cameras.indexOf(this.cameraMode) + 1) % cameras.length]);
+    // Nothing else moves the camera while the ride is held.
+    if (this.paused) this.snapCamera();
     this.showToast(CAMERA_NAMES[this.cameraMode]);
   }
 
   private setCamera(camera: CameraMode): void {
+    const within = camera === 'first-person';
+    // Into the rider's head, or out of it, at once: nothing in between is worth seeing.
+    const crosses = within !== (this.cameraMode === 'first-person');
     this.cameraMode = camera;
     if (camera !== 'beside') this.shotLens = null;
     this.hudCamera.textContent = CAMERA_NAMES[camera];
-    this.stage.showRider(camera !== 'first-person');
+    this.stage.showRider(true, within);
+    this.goggles.clear();
+    this.head = null;
+    if (!crosses) return;
+    this.lens = this.lensNow;
+    this.updateSkierTransform(0);
+    this.snapCamera();
   }
 
   // ---- headlamp ----
@@ -1334,6 +1429,7 @@ export class RideView {
     this.photoMoved = true;
     this.stage.showRider(true);
     this.photoBar.open(this.photo);
+    this.gogglesPane.paint([], 1);
     this.root.classList.add('is-photo');
   }
 
@@ -1344,7 +1440,7 @@ export class RideView {
     this.root.classList.remove('is-photo');
     this.controls.clear();
     Object.assign(this.controls.look, { yaw: 0, pitch: 0 });
-    this.stage.showRider(this.cameraMode !== 'first-person');
+    this.stage.showRider(true, this.cameraMode === 'first-person');
     this.picksUp = this.replayMode ? 1 : PICK_UP.from;
   }
 
@@ -1440,7 +1536,7 @@ export class RideView {
   // ---- Ride School ----
 
   private showSchoolIfNeeded(): void {
-    if (this.schoolDone) {
+    if (this.schoolDone || this.autopilot) {
       this.schoolEl.hidden = true;
       return;
     }
@@ -1491,6 +1587,7 @@ export class RideView {
 
   private activateAbility(key: AbilityKey): void {
     if (this.replayMode || this.onLift || this.ride.down > 0) return;
+    this.takeOver();
     if (this.lying) this.toggleLieDown(false);
     const slot = this.abilities[key];
     const config = ABILITY_CONFIG[key];
@@ -1539,6 +1636,7 @@ export class RideView {
     if (this.replayMode) {
       return;
     }
+    if (!this.onLift) this.takeOver();
     if (this.lying) this.toggleLieDown(false);
     else if (this.onLift) {
       if (!this.onLift.aloft(this.clock)) this.dismountLift();
@@ -1578,6 +1676,7 @@ export class RideView {
         this.felt = { ...this.felt, impact: event.impact, touchdown: event, landed: 0 };
         this.audio.land(event);
         if (event.airTime > 0.3) this.thrown.land(event.impact, this.throwing());
+        this.splash(event.impact);
         const tricks: string[] = [];
         let points = 0;
         if (event.spinDeg > 0) {
@@ -1614,10 +1713,14 @@ export class RideView {
         this.felt = { ...this.felt, brush: event.side, brushDepth: event.hard, brushed: 0 };
         this.audio.brush(event.side, event.hard, this.ride.speed);
         this.thrown.bough(event.side, event.hard, this.throwing());
+        this.inTheFace(0.35 * event.hard);
+        this.shakeOff(BOUGHS_M, this.ride.y + BRUSHED_M, 0.35 + 0.55 * event.hard);
         break;
       case 'bump':
       case 'fall':
+        if (event.type === 'fall') this.inTheFace(1);
         if (event.tree) {
+          this.shakeOff(HIT_REACH_M, Infinity, HIT_BARES * clamp(0.3 + event.tree.impact / 9, 0, 1));
           this.felt = { ...this.felt, tree: event.tree };
           this.audio.trunk(event.tree);
         } else if (event.type === 'fall' && event.touchdown) {
@@ -1634,6 +1737,38 @@ export class RideView {
       default:
         break;
     }
+  }
+
+  /** The tree the rider is at loses the snow it holds up to `topY`, for good. */
+  private shakeOff(withinM: number, topY: number, share: number): void {
+    const { pos } = this.ride;
+    const tree = this.ground.treeAt(pos.x, pos.z, withinM, this.ride.y);
+    if (!tree || tree.bare) return;
+    const top = this.ground.heightAt(tree.x, tree.z) + tree.heightM;
+    this.bare.shake({ x: tree.x, z: tree.z, crownM: tree.crownM ?? tree.reach, topY: Math.min(topY, top + 1), share }, this.clock);
+  }
+
+  /** Tells the picture which trees near by stand bare, when that has changed. */
+  private showBare(dt: number): void {
+    this.bareWait -= dt;
+    if (this.bareWait > 0) return;
+    this.bareWait = 0.2;
+    const { pos } = this.ride;
+    const crowns = this.bare.changed(pos.x, pos.z, this.replayMoment?.clock ?? this.clock);
+    if (crowns) this.stage.setBare?.(crowns);
+  }
+
+  /** Snow on the goggles, `hard` 0 to 1: nobody else sees it. */
+  private inTheFace(hard: number): void {
+    if (this.cameraMode === 'first-person' && !this.photo && hard > 0.02) this.goggles.hit(Math.min(1, hard));
+  }
+
+  /** Snow thrown up by a landing, and the ears full of it when it is deep. */
+  private splash(impact: number): void {
+    const powder = 1 - this.surface.groomed;
+    const hard = clamp((impact - SPLASH_MPS) / 6, 0, 1);
+    this.inTheFace(hard * (0.35 + 0.65 * powder));
+    this.audio.muffle(hard * clamp((powder - 0.3) / 0.5, 0, 1));
   }
 
   private scoreTrick(name: string, points: number): void {
@@ -1660,6 +1795,7 @@ export class RideView {
       this.dismountLift();
       return;
     }
+    this.takeOver();
     if (this.lying) this.toggleLieDown(false);
     let best = { index: -1, away: LIFT_REACH_M };
     this.hill.lifts.forEach((lift) => {
@@ -1734,6 +1870,8 @@ export class RideView {
     this.ride.place(x, z, heading);
     this.lastTrack = null;
     if (top) this.showToast(`${lift.name}: top`);
+    if (top) this.autopilot?.leftLift();
+    else this.takeOver();
     this.updateRunInfo(0);
   }
 
@@ -1749,6 +1887,7 @@ export class RideView {
       this.showToast(this.onLift ? 'Not up here' : 'Land first');
       return;
     }
+    this.takeOver();
     if (next) {
       if (this.onLift) this.dismountLift();
       if (this.replayMode) this.exitReplay();
@@ -1816,6 +1955,8 @@ export class RideView {
     this.replayMoment = null;
     this.lastTrack = null;
     this.stage.clearSnow();
+    this.goggles.clear();
+    this.bareWait = 0;
     this.picksUp = PICK_UP.from;
     this.updateSkierTransform(0);
     this.snapCamera();
@@ -1857,6 +1998,9 @@ export class RideView {
     this.lastTrack = null;
     this.stage.clearSnow();
     this.stage.clearTracks();
+    this.goggles.clear();
+    this.bareWait = 0;
+    this.surface = this.ground.surfaceAt(moment.x, moment.z);
     this.updateSkierTransform(0);
     this.snapCamera();
     this.updateCamera(1);
@@ -1950,6 +2094,8 @@ export class RideView {
       this.updateAir(step);
       this.updateSpray(step);
       if (was) this.relive(was.felt, moment.felt);
+      if (was && was.down <= 0 && moment.down > 0) this.inTheFace(1);
+      this.breathe(step);
       // In slow motion the snow is heard as if from slower.
       this.hear(step);
     } else this.audio.setMotion();
@@ -1965,6 +2111,7 @@ export class RideView {
     if (now.touchdown && now.touchdown !== was.touchdown) this.audio.land(now.touchdown);
     if (now.landed < was.landed && now.impact > 0) {
       this.thrown.land(now.impact, this.throwing());
+      this.splash(now.impact);
     }
     if (now.poled < was.poled) {
       this.audio.pole();
@@ -1973,6 +2120,7 @@ export class RideView {
     if (now.brushed < was.brushed) {
       this.audio.brush(now.brush, now.brushDepth ?? 0.6, this.ride.speed);
       this.thrown.bough(now.brush, now.brushDepth ?? 0.6, this.throwing());
+      this.inTheFace(0.35 * (now.brushDepth ?? 0.6));
     }
   }
 
@@ -2067,11 +2215,13 @@ export class RideView {
 
   private draw(dt = 0): void {
     this.aimCamera(dt);
+    this.gogglesPane.paint(this.goggles.flecks, daylightIn(this.conditions));
     this.stage.draw({
       eye: this.seen.eye,
       target: this.seen.target,
       rider: { x: this.ride.pos.x, y: this.ride.y, z: this.ride.pos.z },
       riderInView: this.cameraMode !== 'first-person',
+      ...(this.head && { rollDegrees: this.head.rollDegrees, nearM: HEAD_NEAR_M }),
       fovDegrees: this.lens,
       clock: this.replayMoment?.clock ?? this.clock,
       seat: this.replayMoment ? this.replayMoment.seat : this.liftSeat,
@@ -2115,7 +2265,8 @@ export class RideView {
         this.toggleLieDown(false);
       }
       this.audio.setBoost(false);
-      this.audio.setMotion({ weatherWind: this.wind });
+      this.audio.setMotion({ weatherWind: this.wind, forest: this.forest });
+      this.breathe(dt);
       this.recordReplay();
       this.updateSkierTransform(dt);
       this.updateCamera(dt);
@@ -2128,6 +2279,7 @@ export class RideView {
       this.audio.setBoost(false);
       // Only a bar tows the rider over the snow; the rest is the wind going by.
       this.audio.setMotion({ run: true, speed: this.ride.speed, contact: this.liftSeat?.kind === 'tow', weatherWind: this.wind });
+      this.breathe(dt);
       this.updateSkierTransform(dt);
       this.updateCamera(dt);
       this.updateHud(dt);
@@ -2135,12 +2287,21 @@ export class RideView {
     }
 
     const { ride } = this;
-    const input = this.controls.read();
-    if (this.started && !this.abilities.wing.active) {
+    let input = this.controls.read();
+    if (this.autopilot) {
+      if (this.controls.wantsToMove || input.boost || input.grab) this.takeOver();
+      else {
+        input = this.piloted(dt) ?? { steer: 0, tuck: false, brake: false, boost: false, grab: false };
+        // It has stepped onto a lift: the next picture is the lift's.
+        if (this.onLift) return;
+      }
+    }
+    const own = this.autopilot === null;
+    if (own && this.started && !this.abilities.wing.active) {
       if (input.steer !== 0) this.markSchoolStep('steer');
       if (input.tuck) this.markSchoolStep('tuck');
     }
-    if (!this.schoolDone) {
+    if (own && !this.schoolDone) {
       const tip = schoolTip(this.schoolSteps, this.stood);
       this.stood = stoodFor(this.stood, dt, ride.speed, ride.grounded && ride.down === 0 && !input.brake);
       if (schoolTip(this.schoolSteps, this.stood) !== tip) this.updateSchoolUi();
@@ -2167,9 +2328,9 @@ export class RideView {
     const extras = { wing: this.abilities.wing.active > 0, suit: this.abilities.suit.active > 0 };
     for (const event of ride.step(dt, { ...input, boost: this.boosting }, extras)) this.onRideEvent(event);
     this.surface = this.ground.surfaceAt(ride.pos.x, ride.pos.z);
-    for (const finish of this.runClock.step(dt, ride.pos, ride.speed, ride.gear, this.fair)) {
-      this.finishCard.show(finish);
-    }
+    // A run is timed for whoever rides it.
+    if (own)
+      for (const finish of this.runClock.step(dt, ride.pos, ride.speed, ride.gear, this.fair)) this.finishCard.show(finish);
 
     // Timer, score and drop tracking.
     if (!this.started && (this.ride.speed > 0.35 || !this.ride.grounded)) this.started = true;
@@ -2192,6 +2353,7 @@ export class RideView {
 
     this.easeTime(dt, extras.wing || extras.suit);
     this.hear(dt);
+    this.breathe(dt);
     this.recordReplay();
     this.updateSkierTransform(dt);
     this.updateSpray(dt);
@@ -2246,22 +2408,32 @@ export class RideView {
     const steep = Math.hypot(slopeX, 1, slopeZ);
     // Only the pose scales the lean with speed. The replay needs the full edge for the scrape.
     const telling = clamp(ride.speed / 14, 0, 1);
-    this.stage.poseRider(
-      {
-        ...m,
-        ...m.felt,
-        bite: m.bite * telling,
-        deep: m.deep * telling,
-        normal: { x: -slopeX / steep, y: 1 / steep, z: -slopeZ / steep },
+    const within = this.cameraMode === 'first-person';
+    const pose: RiderPose = {
+      ...m,
+      ...m.felt,
+      bite: m.bite * telling,
+      deep: m.deep * telling,
+      normal: { x: -slopeX / steep, y: 1 / steep, z: -slopeZ / steep },
+      speed: ride.speed,
+      climb: m.vy,
+      spin: m.turned,
+      fallen: m.down > 0,
+      lying: this.lying,
+      onLift: m.seat !== undefined,
+      sunk: this.sink.step({
+        powder: 1 - this.surface.groomed,
         speed: ride.speed,
-        climb: m.vy,
-        spin: m.turned,
-        fallen: m.down > 0,
-        lying: this.lying,
-        onLift: m.seat !== undefined,
-      },
-      dt,
-    );
+        board: ride.gear === 'board',
+        weight: m.weight,
+        on: m.grounded && !m.onRail && m.seat === undefined,
+        impact: m.felt.impact,
+        landed: m.felt.landed,
+      }, dt),
+      fromHead: within,
+    };
+    this.stage.poseRider(pose, dt);
+    this.head = within ? this.firstPerson.step(pose, dt, this.aspect) : null;
     this.pressTracks();
   }
 
@@ -2381,7 +2553,36 @@ export class RideView {
   private updateSpray(dt: number): void {
     const { ride } = this;
     if (ride.grounded && !ride.rail) this.thrown.ride(dt, this.throwing());
-    if (ride.speed < 1 && ride.down <= 0) this.thrown.breathe(dt, this.throwing());
+    // Skidding hard in soft snow puts some of it back in the rider's own face.
+    if (this.cameraMode !== 'first-person') return;
+    const { powder, across, deep, bite, speed } = this.throwing();
+    const spray = ride.grounded ? powder * clamp((speed - 6) / 12, 0, 1) * (across + 0.6 * deep * Math.abs(bite)) : 0;
+    this.splashed += dt * 1.6 * spray;
+    if (this.splashed < 1) return;
+    this.splashed = 0;
+    this.inTheFace(0.1);
+  }
+
+  /** The rider's breath, heard and seen; and what is on the goggles, melting. */
+  private breathe(dt: number): void {
+    const { ride } = this;
+    const seat = this.replayMoment ? this.replayMoment.seat : this.liftSeat;
+    this.goggles.step(dt, ride.speed);
+    const breath = this.breathing.step(dt, {
+      speed: ride.speed, weight: ride.load, bite: ride.bite, deep: ride.deep, tuck: this.tuckAmount, push: ride.push > 0,
+      aloft: !ride.grounded && !ride.rail && !seat && !this.replayMoment?.onRail,
+      resting: seat !== undefined || this.lying,
+    });
+    if (!breath) return;
+    const { head } = this;
+    this.audio.breath(breath, head !== null);
+    // Any faster and it is behind them before it shows; a cabin's walls would have it hang outside.
+    if (breath.kind === 'in' || ride.speed > 7 || ride.down > 0 || seat?.kind === 'cabin') return;
+    if (head) {
+      const [dx, dz] = [head.eye.x - ride.pos.x, head.eye.z - ride.pos.z];
+      const ahead = dx * Math.sin(ride.heading) + dz * Math.cos(ride.heading);
+      this.thrown.breathe(breath.hard, this.throwing(), head.eye.y - ride.y - 0.2, ahead + 0.55);
+    } else this.thrown.breathe(breath.hard, this.throwing(), this.lying ? 0.35 : seat?.kind === 'chair' ? 1.1 : 1.5);
   }
 
   /** The snow in the air goes on falling whatever the rider does, and clear cold air glitters by day. */
@@ -2389,6 +2590,7 @@ export class RideView {
     const breeze = (this.breeze = breezeAt(this.clock, this.conditions.weather));
     this.wind = windOf(this.conditions) * (0.8 + 0.75 * breeze.gust);
     this.shakeTrees(dt, breeze.gust);
+    this.showBare(dt);
     if (this.glitters) this.thrown.glitter(dt, this.eye, this.ride.heading);
     const { pos, y } = this.ride;
     this.stage.stepSnow(dt, { eye: this.eye, to: { x: pos.x, y: y + 0.8, z: pos.z } }, breeze);
@@ -2403,7 +2605,13 @@ export class RideView {
     const way = heading + (Math.random() - 0.5) * 1.7;
     const far = 7 + Math.random() * 26;
     const tree = this.ground.treeAt(pos.x + Math.sin(way) * far, pos.z + Math.cos(way) * far, 4);
-    if (tree && !tree.bare) this.thrown.shed({ ...tree, y: this.ground.heightAt(tree.x, tree.z) }, Math.atan2(pos.x - tree.x, pos.z - tree.z));
+    if (!tree || tree.bare) return;
+    const y = this.ground.heightAt(tree.x, tree.z);
+    this.thrown.shed({ ...tree, y }, Math.atan2(pos.x - tree.x, pos.z - tree.z));
+    // Heading grows to the left.
+    this.audio.shed(-Math.sin(Math.atan2(tree.x - pos.x, tree.z - pos.z) - heading), Math.hypot(tree.x - pos.x, tree.z - pos.z));
+    if (!this.replayMode)
+      this.bare.shake({ x: tree.x, z: tree.z, crownM: tree.crownM ?? tree.reach, topY: y + tree.heightM + 1, share: GUST_BARES }, this.clock);
   }
 
   /** On an upright phone the rider would fill the screen, so the camera stands further back. */
@@ -2446,12 +2654,8 @@ export class RideView {
       const near = this.standBack;
       moveTowards(this.eye, place(-back * near, height, right * near), ease(5, dt));
       moveTowards(this.cameraTarget, place(3.5, 0.7), ease(7, dt));
-    } else if (tool === 'first-person' && hung) {
-      moveTowards(this.eye, place(0.12, 1.3), 1);
-      moveTowards(this.cameraTarget, place(14, 0.2), 1);
     } else if (tool === 'first-person') {
-      moveTowards(this.eye, place(0.45, 1.62), 1);
-      moveTowards(this.cameraTarget, place(14, 1.25), 1);
+      this.lookFromHead();
     } else if (this.controls.has('KeyV') && !this.lying) {
       const back = tool === 'wide' ? 16 : 8;
       const height = tool === 'wide' ? 5.5 : 3.4;
@@ -2483,7 +2687,19 @@ export class RideView {
 
   private keepCameraAboveSnow(): void {
     const { eye } = this;
-    eye.y = Math.max(eye.y, this.snowAt(eye) + (this.cameraMode === 'low' ? 0.3 : 0.7));
+    eye.y = Math.max(eye.y, this.snowAt(eye) + (this.cameraMode === 'first-person' ? 0.22 : this.cameraMode === 'low' ? 0.3 : 0.7));
+  }
+
+  private lookFromHead(): void {
+    if (!this.head) return;
+    moveTowards(this.eye, this.head.eye, 1);
+    moveTowards(this.cameraTarget, this.head.target, 1);
+  }
+
+  /** The lens at rest: the rider's own eyes take in more, but for what there is to see from a chair. */
+  private get lensNow(): number {
+    const seat = this.replayMoment ? this.replayMoment.seat : this.liftSeat;
+    return this.cameraMode === 'first-person' && (!seat || seat.kind === 'tow') ? headLens(this.aspect) : RIDE_LENS.verticalFovDegrees;
   }
 
   private snowAt({ x, z }: Point3): number {
@@ -2520,7 +2736,7 @@ export class RideView {
     const { degrees, from, to } = SPEED_LENS;
     const share = this.steadyLens ? 0 : clamp((this.ride.speed - from) / (to - from), 0, 1);
     if (this.shotLens !== null) this.lens = this.shotLens;
-    else this.lens += (RIDE_LENS.verticalFovDegrees + degrees * share - this.lens) * ease(2.5, dt);
+    else this.lens += (this.lensNow + degrees * share - this.lens) * ease(2.5, dt);
   }
 
   private snapCamera(): void {
@@ -2530,8 +2746,8 @@ export class RideView {
     const { y } = this.ride;
     const set = (p: Point3, along: number, up: number) => moveTowards(p, { x: x + fx * along, y: y + up, z: z + fz * along }, 1);
     if (this.cameraMode === 'first-person') {
-      set(this.eye, 0.45, 1.62);
-      set(this.cameraTarget, 14, 1.25);
+      this.updateSkierTransform(0);
+      this.lookFromHead();
     } else {
       const back = this.cameraMode === 'wide' ? 10.5 : 3.6 * this.standBack;
       const height = this.cameraMode === 'wide' ? 5.6 : 1.75 * this.standBack;
@@ -2555,7 +2771,8 @@ export class RideView {
     this.hudDrop.textContent = `${Math.round(Math.max(0, this.maxDrop))} m`;
     this.hudScore.textContent = String(this.score);
     this.hudScoreCard.hidden = this.score <= 0;
-    this.hudRun.textContent = this.currentRun || this.nearestRunName || '—';
+    const run = this.currentRun || this.nearestRunName || '—';
+    this.hudRun.textContent = this.autopilot ? `Watching · ${run}` : run;
     this.hudRun.classList.toggle('is-off-piste', this.currentRun === 'Off-piste');
     this.updateAbilityHud();
     this.boostButton.style.setProperty('--boost', String(boostPct));
@@ -2591,7 +2808,7 @@ export class RideView {
   }
 
   private updateAbilityHud(): void {
-    this.schoolEl.hidden = this.schoolDone || this.abilities.wing.active > 0;
+    this.schoolEl.hidden = this.schoolDone || this.autopilot !== null || this.abilities.wing.active > 0;
     for (const key of ABILITY_KEYS) {
       const el = this.abilityEls[key];
       const slot = this.abilities[key];
@@ -2783,6 +3000,7 @@ export class RideView {
     const detail = this.quality.detail;
     if (detail) this.pixelRatio = mobilePixelRatio(detail, width, height, window.devicePixelRatio || 1);
     this.stage.resize(width, height, this.pixelRatio, detail);
+    this.gogglesPane.resize(width, height);
     this.photoMoved = true;
     if (!this.running && this.active) this.draw();
   }
@@ -2803,6 +3021,8 @@ export class RideView {
     lying: boolean;
     onLift: boolean;
     replay: boolean;
+    /** Riding by itself. */
+    watching: boolean;
   } {
     return {
       speedKmh: this.ride.speed * 3.6,
@@ -2818,6 +3038,7 @@ export class RideView {
       lying: this.lying,
       onLift: this.onLift !== null,
       replay: this.replayMode,
+      watching: this.autopilot !== null,
     };
   }
 }

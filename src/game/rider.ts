@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { SuitCloth, wingModel } from './figure/canopy';
 import { Figure } from './figure/figure';
 import { Motion, Springs } from './figure/motion';
-import type { Gear } from './figure/pose';
+import type { Gear, Pose } from './figure/pose';
 import { clamp } from './figure/skeleton';
 import type { RiderPose } from './rideRenderer';
 import { SLIDE_ANGLE } from './riding';
@@ -29,48 +29,36 @@ const SOAR = 1.05;
 /** The last of a fall, in which the rider is getting up and no longer spinning. */
 const RISING_S = 0.55;
 
-export class Rider {
-  readonly group = new THREE.Group();
-  readonly figure = new Figure();
+/**
+ * Where the rider stands, how they are turned and how they hold themselves, without a figure to show it. The figure is
+ * put in it (`Rider`), and the first-person view finds the head in it (`firstPerson.ts`): the same steps give both the
+ * same place.
+ */
+export class RiderStance {
   private motion = new Motion();
   private readonly springs = new Springs();
-  private readonly wing = wingModel();
-  private readonly suit = new SuitCloth();
   private readonly tilt = new THREE.Quaternion();
   private readonly level = new THREE.Quaternion();
   private readonly turn = new THREE.Quaternion();
-  private time = 0;
   /** How far a fall has spun the rider, radians, and how fast. */
   private tumble = 0;
   private tumbling = 0;
 
-  constructor() {
-    this.wing.group.traverse((part) => {
-      part.castShadow = part.receiveShadow = true;
-    });
-    this.group.add(this.figure.group, this.wing.group, this.suit.mesh);
-    this.suit.mesh.castShadow = this.suit.mesh.receiveShadow = true;
-    this.wing.group.visible = this.suit.mesh.visible = false;
-    this.group.name = 'rider';
-  }
-
-  get currentGear(): Gear {
-    return this.figure.currentGear;
-  }
+  /** `place` is moved and turned to where the rider is. */
+  constructor(private gear: Gear, readonly place: THREE.Object3D = new THREE.Object3D()) {}
 
   setGear(gear: Gear): void {
-    if (gear === this.currentGear) return;
-    this.figure.setGear(gear);
+    if (gear === this.gear) return;
+    this.gear = gear;
     this.motion = new Motion();
   }
 
   /** `dt` of 0 jumps straight to the pose. */
-  update(s: RiderState, dt: number): void {
+  step(s: RiderState, dt: number): { pose: Pose; yaw: number } {
     const { springs } = this;
     const snap = dt <= 0;
     const go = (rate: number) => (snap ? 1 : 1 - Math.exp(-rate * dt));
-    this.time += dt;
-    const pose = this.motion.step(this.currentGear, s, dt);
+    const pose = this.motion.step(this.gear, s, dt);
 
     // Square to the snow; in the air, the gear comes level with the flight.
     const normal = s.grounded ? s.normal : UP.clone().lerp(s.normal, 0.35).normalize();
@@ -93,17 +81,53 @@ export class Rider {
     const aloft = springs.to('aloft', s.grounded ? 0 : 1, 9, dt);
     const dip = aloft * clamp(-s.climb * 0.035, -0.25, 0.3) * (1 - wing) * (1 - suit) + suit * (SOAR - 0.24 * pose.pitch);
     // The gear is turned into a turn ahead of the body's path, less the more it is already across.
-    const steer = springs.to('steer', s.lean, 12, dt) * (this.currentGear === 'board' ? 0.5 : 0.22) * (1 - Math.abs(s.slide)) * (1 - wing) * (1 - suit);
+    const steer = springs.to('steer', s.lean, 12, dt) * (this.gear === 'board' ? 0.5 : 0.22) * (1 - Math.abs(s.slide)) * (1 - wing) * (1 - suit);
     const yaw = (s.backwards ? Math.PI : 0) + s.spin + s.slide * SLIDE_ANGLE - steer + this.tumble;
 
-    const { group } = this;
-    group.quaternion.copy(this.tilt).multiply(this.turn.setFromAxisAngle(UP, s.heading));
+    const { place } = this;
+    place.quaternion.copy(this.tilt).multiply(this.turn.setFromAxisAngle(UP, s.heading));
     const hips = new THREE.Vector3(0, HIPS_M, 0);
-    group.position.set(s.x, s.y, s.z).add(hips.clone().applyQuaternion(group.quaternion));
-    group.quaternion.multiply(this.turn.setFromAxisAngle(AHEAD, dip));
-    group.position.sub(hips.applyQuaternion(group.quaternion));
-    group.quaternion.multiply(this.turn.setFromAxisAngle(UP, yaw));
+    place.position.set(s.x, s.y - (s.sunk ?? 0), s.z).add(hips.clone().applyQuaternion(place.quaternion));
+    place.quaternion.multiply(this.turn.setFromAxisAngle(AHEAD, dip));
+    place.position.sub(hips.applyQuaternion(place.quaternion));
+    place.quaternion.multiply(this.turn.setFromAxisAngle(UP, yaw));
+    return { pose, yaw };
+  }
+}
 
+export class Rider {
+  readonly group = new THREE.Group();
+  readonly figure = new Figure();
+  private readonly stance = new RiderStance('board', this.group);
+  private readonly wing = wingModel();
+  private readonly suit = new SuitCloth();
+  private time = 0;
+
+  constructor() {
+    this.wing.group.traverse((part) => {
+      part.castShadow = part.receiveShadow = true;
+    });
+    this.group.add(this.figure.group, this.wing.group, this.suit.mesh);
+    this.suit.mesh.castShadow = this.suit.mesh.receiveShadow = true;
+    this.wing.group.visible = this.suit.mesh.visible = false;
+    this.group.name = 'rider';
+  }
+
+  get currentGear(): Gear {
+    return this.figure.currentGear;
+  }
+
+  setGear(gear: Gear): void {
+    if (gear === this.currentGear) return;
+    this.figure.setGear(gear);
+    this.stance.setGear(gear);
+  }
+
+  /** `dt` of 0 jumps straight to the pose. */
+  update(s: RiderState, dt: number): void {
+    this.time += dt;
+    const { pose, yaw } = this.stance.step(s, dt);
+    const { suit, wing } = pose;
     this.figure.wear(pose);
     const { joints } = this.figure.posed;
     this.wing.group.visible = wing > 0.02;

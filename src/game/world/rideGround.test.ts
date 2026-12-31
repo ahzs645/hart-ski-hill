@@ -74,8 +74,8 @@ describe('the trees a rider in the air meets', () => {
     const [own, full] = [groundWith(trees, () => false).ground, groundWith(trees, () => true).ground];
     let bare = 0;
     for (const tree of trees) {
-      const { heightM: _own, ...a } = own.treeAt(tree.x, tree.z)!;
-      const { heightM: _full, ...b } = full.treeAt(tree.x, tree.z)!;
+      const { heightM: _own, crownM: _ownCrown, ...a } = own.treeAt(tree.x, tree.z)!;
+      const { heightM: _full, crownM: _fullCrown, ...b } = full.treeAt(tree.x, tree.z)!;
       expect(a).toEqual(b);
       if (a.x === tree.x && a.z === tree.z) expect(a.bare).toBe(tree.species === 'birch');
       if (a.bare) bare++;

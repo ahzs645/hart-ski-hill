@@ -3,7 +3,9 @@
  * (coldSmokeSound.ts, MIT, Copyright (c) 2026 Huisky). Its synthesis is the fallback.
  */
 import { build, LEVEL, material, type SoundFrame, type SoundMaterial } from './coldSmokeSound';
-import { decodePowder, PowderSound } from './powderSound';
+import breaths from './breath.mp3?inline';
+import { breathClips } from './breathClips';
+import { decodeClips, decodePowder, PowderSound } from './powderSound';
 import type { TreeHit } from './riding';
 
 const TAU = Math.PI * 2;
@@ -105,6 +107,7 @@ export class SnowSound {
   private readonly material: Material;
   readonly rig: ReturnType<typeof build>;
   private samples?: PowderSound;
+  private breaths?: AudioBuffer;
   private loading = false;
   private windEnabled: boolean;
   private powder = 0;
@@ -128,6 +131,11 @@ export class SnowSound {
     } finally {
       this.loading = false;
     }
+  }
+
+  /** Without them the rider breathes unheard. */
+  async loadBreath(): Promise<void> {
+    this.breaths = await decodeClips(this.ctx, breaths);
   }
 
   setWind(enabled: boolean): void {
@@ -174,6 +182,39 @@ export class SnowSound {
 
   pass(side: number, close: number, speed: number): void {
     this.rig.pass(this.now, side, 0.5 * sat(close) * smooth(7, 22, speed), speed);
+  }
+
+  /** In, out, or let go at a landing. Not two alike: `vary` 0 to 1 moves its pitch. */
+  breath(kind: keyof typeof breathClips, loud: number, vary: number): void {
+    if (!this.breaths) return;
+    const [start, end] = breathClips[kind];
+    const source = new AudioBufferSourceNode(this.ctx, { buffer: this.breaths, playbackRate: 0.93 + 0.16 * vary });
+    source.connect(new GainNode(this.ctx, { gain: loud })).connect(this.rig.near);
+    source.start(this.now, start, end - start);
+  }
+
+  /** Snow comes off a tree, on one side. */
+  shed(side: number, loud: number): void {
+    const k = sat(loud);
+    if (this.samples) return this.samples.shed(clamp(side, -0.9, 0.9), k, this.now);
+    const t = this.now;
+    this.rig.siftPan.pan.setTargetAtTime(side * 0.7, t, 0.02);
+    this.rig.hit(this.rig.sift, t, 0.22 * k, 0.09, 0.3, 0.4);
+  }
+
+  /** Ears full of snow, `deep` 0 to 1: all but the rider's own breath is dull, and clears in a second or so. */
+  muffle(deep: number): void {
+    const k = sat(deep);
+    if (k < 0.05) return;
+    // The blow itself is heard as it is.
+    const t = this.now + 0.05;
+    const { clear, shut } = this.rig;
+    clear.cancelScheduledValues(t);
+    shut.cancelScheduledValues(t);
+    clear.setTargetAtTime(1 - 0.94 * k, t, 0.02);
+    shut.setTargetAtTime(k, t, 0.02);
+    clear.setTargetAtTime(1, t + 0.25 + 0.4 * k, 0.28);
+    shut.setTargetAtTime(0, t + 0.25 + 0.4 * k, 0.28);
   }
 
   private play(buffer: AudioBuffer, loud: number, side: number, rate = 1, at = this.now): void {

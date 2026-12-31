@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkHillSound } from './hill-sound.mjs';
 import { checkSnowSound } from './snow-sound.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -416,6 +417,7 @@ async function main() {
     await page.waitForTimeout(100);
     check(await soundLevel() < 0.001, 'unmuting during pause stays silent');
     await checkSnowSound(page, check);
+    await checkHillSound(page, check);
     await page.locator('.ride-pause [data-action="pause"]').click();
     await page.waitForTimeout(150);
     check(await page.locator('.ride-pause').isHidden(), 'resume closes the pause panel');
@@ -529,6 +531,30 @@ async function main() {
     await page.waitForSelector('.ride-root .ride-canvas', { state: 'visible' });
     await page.waitForTimeout(700);
     check(await page.locator('.ride-root').isVisible(), 'Ride this route opens 3D ride');
+    await page.locator('.hud-map-btn').click();
+    await page.waitForSelector('.map-canvas', { state: 'visible' });
+
+    // The rider by themselves, until the player steers.
+    await page.locator('[data-action="watch-route"]').click();
+    await page.waitForFunction(() => window.hartRide.debugState.watching);
+    check(await page.evaluate(() => {
+      const ride = window.hartRide;
+      ride.start({ runId: ride.hill.runs[0].id, watch: true });
+      for (let i = 0; i < 480; i++) ride.update(1 / 60);
+      return ride.debugState.watching && ride.debugState.speedKmh > 8;
+    }), 'the rider goes down a run by themselves');
+    check(await page.evaluate(() => {
+      const ride = window.hartRide;
+      ride.setCamera('first-person');
+      ride.update(1 / 60);
+      const { x, z } = ride.ride.pos;
+      return Math.hypot(ride.eye.x - x, ride.eye.z - z) < 1 && ride.eye.y - ride.ride.y > 0.9;
+    }), 'first person looks from the rider’s head');
+    await page.keyboard.down('KeyA');
+    await page.waitForFunction(() => !window.hartRide.debugState.watching);
+    await page.keyboard.up('KeyA');
+    check(true, 'steering takes over');
+    await page.evaluate(() => window.hartRide.setCamera('chase'));
     await page.locator('.hud-map-btn').click();
     await page.waitForSelector('.map-canvas', { state: 'visible' });
 

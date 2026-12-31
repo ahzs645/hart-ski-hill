@@ -488,11 +488,13 @@ export class SkiHillApp {
           this.clearRoute();
           break;
         case 'ride-route':
-          if (this.route) this.requestRide(rideAlongRoute(this.route, `${this.startLabel} → ${this.endLabel}`));
+        case 'watch-route':
+          if (this.route) this.requestRide({ ...rideAlongRoute(this.route, `${this.startLabel} → ${this.endLabel}`), watch: action === 'watch-route' });
           break;
         case 'ride-run':
+        case 'watch-run':
           if (this.selectedFeature?.kind === 'run') {
-            this.requestRide(rideFromRun(this.selectedFeature));
+            this.requestRide({ ...rideFromRun(this.selectedFeature), watch: action === 'watch-run' });
           }
           break;
         case 'close-detail':
@@ -796,6 +798,7 @@ export class SkiHillApp {
       ${route.steps.some((s) => s.kind === 'hike') ? '<p class="hint">Includes travel on foot. Check access and closures at the hill.</p>' : ''}
       <ol class="route-steps">${steps}</ol>
       <button type="button" class="btn btn-primary btn-block" data-action="ride-route">Ride this route in 3D</button>
+      <button type="button" class="btn btn-ghost btn-block" data-action="watch-route">Watch this route</button>
     `;
   }
 
@@ -997,6 +1000,7 @@ export class SkiHillApp {
         </dl>
         <div class="detail-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="ride-run">Ride this run in 3D</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="watch-run">Watch this run</button>
         </div>
         <p class="detail-note">${escapeHtml(note)}</p>`;
     } else {

@@ -556,7 +556,13 @@ export function build(ctx: BaseAudioContext, M: SoundMaterial, opt: { solo?: Tap
   } // straight to 0.7, then bends over under 1
   ceil.curve = cv;
   const pre = gain(1 / 1.6);
-  chain(bus, comp, out, pre, ceil, ctx.destination);
+  // PGMaps: with ears full of snow `shut` takes over from `clear`. The rider's own breath, in at `near`, stays clear.
+  const clear = gain(1),
+    shut = gain(0),
+    near = gain(1);
+  chain(bus, clear, comp, out, pre, ceil, ctx.destination);
+  chain(bus, biq('lowpass', 750, 0.6), shut, comp);
+  near.connect(comp);
   const tap = (name: Tap) => {
     const g = gain((opt.solo && opt.solo !== name) || opt.off === name ? 0 : 1);
     g.connect(bus);
@@ -939,6 +945,9 @@ export function build(ctx: BaseAudioContext, M: SoundMaterial, opt: { solo?: Tap
     pass,
     // PGMaps cues use the same compressor, volume and limiter.
     bus,
+    near,
+    clear: clear.gain,
+    shut: shut.gain,
     wind: wT.gain,
     // Leave the cues and master mixer connected when the recordings take over.
     detachMotion() {

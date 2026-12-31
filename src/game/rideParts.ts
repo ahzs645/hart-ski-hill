@@ -143,9 +143,10 @@ export class RiderFigure {
     this.rider.setGear(gear);
   }
 
-  /** Hides the whole figure (first person) or shows it again. */
-  show(visible: boolean): void {
+  /** Hides the whole figure or shows it again; `headless`, without what is round the rider's own eyes (first person). */
+  show(visible: boolean, headless = false): void {
     this.visible = visible;
+    this.rider.figure.setHeadless(headless);
   }
 
   /** As `RideRenderer.poseRider`: at once when `dt` is 0, eased towards the pose otherwise. */

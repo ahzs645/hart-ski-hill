@@ -63,11 +63,13 @@ export interface Pose {
   fall: number;
   /** Pushing up off the snow after a fall. */
   rise: number;
+  /** Seen from the rider's own eyes: the hands are carried where the picture can hold them, and come up into it. */
+  own: number;
 }
 
 export const STILL: Pose = {
   lean: 0, bite: 0, deep: 0, skid: 0, plough: 0, tuck: 0, crouch: 0.05, load: 0, reach: 0, air: 0, grab: 0, twirl: 0, look: 0, switched: 0,
-  rail: 0, push: 0, stroke: 0, plant: 0, ease: 0, breath: 0, shift: 0, lift: 0, sit: 0, wing: 0, pitch: 0, suit: 0, lie: 0, fall: 0, rise: 0,
+  rail: 0, push: 0, stroke: 0, plant: 0, ease: 0, breath: 0, shift: 0, lift: 0, sit: 0, wing: 0, pitch: 0, suit: 0, lie: 0, fall: 0, rise: 0, own: 0,
 };
 
 type Turn = [yaw: number, pitch: number, roll: number];
@@ -187,8 +189,10 @@ function onSkis(p: Pose): Stance {
     const outside = Math.max(0, s * lean) * (1 - across);
     const at = (x: number, y: number, z: number) => shoulders[i].clone().add(vec(s * x, y, z).applyQuaternion(carry));
     const hand = at(0.17 + 0.05 * hard + 0.03 * p.plough, -0.3 + 0.06 * inside - 0.05 * outside - 0.12 * p.ease, 0.37 + 0.04 * outside - 0.17 * p.ease);
+    // From the rider's own eyes the hands ride at the lower edge of the picture, not under it.
+    hand.lerp(at(0.07 + 0.03 * hard, -0.11 + 0.05 * inside - 0.03 * outside, 0.51), p.own);
     // At each change of edges one pole swings forward and touches the snow.
-    hand.lerp(at(0.14, -0.22, 0.47), plant);
+    hand.lerp(at(mix(0.14, 0.05, p.own), mix(-0.22, -0.02, p.own), mix(0.47, 0.54, p.own)), plant);
     hand.lerp(at(0.2, -0.36, -0.05), p.load * 0.8);
     const tucked = shoulders[0].clone().add(shoulders[1]).multiplyScalar(0.5).add(vec(s * 0.075, -0.13, 0.4).applyQuaternion(turned(apart, 0.15, over * 0.4)));
     hand.lerp(tucked, p.tuck * (1 - p.air) * (1 - p.push));
@@ -288,6 +292,8 @@ function onBoard(p: Pose): Stance {
     const at = (x: number, y: number, z: number) => shoulders[i].clone().add(vec(s * x, y, z).applyQuaternion(level));
     const mixed = (a: readonly number[], b: readonly number[]) => at(mix(b[0], a[0], front), mix(b[1], a[1], front), mix(b[2], a[2], front));
     const hand = mixed([0.25, -0.43, 0.17], [0.19, -0.44, 0.08]);
+    // From the rider's own eyes, looking over the front shoulder: the front hand leads into the picture.
+    hand.lerp(mixed([0.5, -0.18, 0.14], [0.24, -0.4, 0.2]), p.own);
     hand.lerp(mixed([0.3, -0.4, 0.26], [0.4, -0.2, -0.02]), toe);
     hand.lerp(mixed([0.22, -0.2, 0.42], [0.36, -0.22, 0.2]), heel);
     hand.lerp(mixed([0.1, -0.5, 0.06], [0.08, -0.51, 0.05]), p.ease);

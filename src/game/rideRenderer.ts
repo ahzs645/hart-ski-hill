@@ -199,9 +199,23 @@ export interface RiderPose {
   /** Branches last brushed, on which side, and how many seconds ago. */
   brush?: number;
   brushed?: number;
+  /** How deep the rider has sunk in soft snow, metres: only the figure is lowered, never the ride (`powderSink.ts`). */
+  sunk?: number;
+  /** Seen from the rider's own eyes, which the hands are carried for. */
+  fromHead?: boolean;
 }
 
-/** One frame's view. The camera looks from `eye` at `target` and is never rolled. */
+/** A tree whose snow has come off: what stands within `reachM` of a place, up to `topY`, is bare by `share`, 0 to 1. */
+export interface BareCrown {
+  x: number;
+  z: number;
+  reachM: number;
+  /** Metres above sea level. */
+  topY: number;
+  share: number;
+}
+
+/** One frame's view: the camera looks from `eye` at `target`. */
 export interface RideViewpoint {
   eye: Point3;
   target: Point3;
@@ -209,6 +223,10 @@ export interface RideViewpoint {
   rider: Point3;
   /** False in first person, when nothing can stand between the camera and the rider. */
   riderInView: boolean;
+  /** How far the head is laid over to the right, degrees; level when absent. Only the first-person view leans. */
+  rollDegrees?: number;
+  /** Where the picture begins, metres from the eye; `RIDE_LENS.nearM` when absent. */
+  nearM?: number;
   /** The lens as it opens with speed, degrees; a renderer for which a new lens is costly keeps `RIDE_LENS`. */
   fovDegrees?: number;
   /**
@@ -244,7 +262,8 @@ export interface RideRenderer {
   /** The canvas a clip is recorded from, or null when the picture is not on one in this page. */
   readonly canvas: HTMLCanvasElement | null;
   setGear(gear: Gear): void;
-  showRider(shown: boolean): void;
+  /** `headless`: shown without the head, the goggles and the pack, as the rider's own eyes see them. */
+  showRider(shown: boolean, headless?: boolean): void;
   /** A line to follow, already lifted clear of the snow, or none. */
   setRoute(line: readonly Point3[] | null): void;
   /** Puts the rider in a pose: at once when `dt` is 0, eased towards it otherwise. */
@@ -268,6 +287,8 @@ export interface RideRenderer {
   setConditions(conditions: RideConditions): void;
   /** `RideWorld.dress`, `lamps` and `others` have changed: draw them so from the next picture. */
   setDress?(): void;
+  /** The trees nearest the rider whose snow has come off, instead of those given before. */
+  setBare?(crowns: readonly BareCrown[]): void;
   /** On a hill larger than one run field, the field round the rider has moved (`RideWorld.fields`). */
   setField?(field: RunField): void;
   dispose(): void;

@@ -29,12 +29,15 @@ export class SnowSpray {
         uniform vec3 uSunDir;
         varying float vAlpha;
         varying float vGrain;
+        varying float vLump;
         varying float vGlow;
         varying float vLamp;
         ${LAMP_GLSL}
         void main() {
           vec4 p = modelViewMatrix * vec4(position, 1.0);
           vGrain = aLook.x < 0.08 ? 1.0 : 0.0;
+          // A broken piece is not round: each has corners of its own, by its size.
+          vLump = vGrain * step(0.022, aLook.x) * (1.0 + fract(aLook.x * 4321.7) * 6.28);
           vGlow = pow(max(0.0, dot(normalize(position - cameraPosition), uSunDir)), 6.0);
           vLamp = lampAt(position);
           // The cloud thins before it reaches the eye: it is to be looked at, not to blind.
@@ -52,11 +55,17 @@ export class SnowSpray {
       fragmentShader: /* glsl */ `
         varying float vAlpha;
         varying float vGrain;
+        varying float vLump;
         varying float vGlow;
         varying float vLamp;
         uniform float uLight;
         void main() {
-          float r = length(gl_PointCoord - 0.5) * 2.0;
+          vec2 off = gl_PointCoord - 0.5;
+          float r = length(off) * 2.0;
+          if (vLump > 0.5) {
+            float round = atan(off.y, off.x);
+            r *= 1.16 + 0.16 * sin(round * 3.0 + vLump) + 0.1 * sin(round * 5.0 - vLump * 2.0);
+          }
           float soft = mix(pow(max(0.0, 1.0 - r), 1.6), smoothstep(1.0, 0.55, r), vGrain);
           vec3 shade = vec3(0.62, 0.64, 0.86);
           vec3 lit = vec3(1.5, 1.2, 1.0) * (1.0 + mix(1.1, 2.6, vGrain) * vGlow);

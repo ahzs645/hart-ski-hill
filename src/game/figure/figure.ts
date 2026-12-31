@@ -10,6 +10,8 @@ import { poseOf, STILL, type Gear, type Pose, type Posed } from './pose';
 import { BONE, BONES, bonesOf, movesOf, settleHalves, type Frame } from './skeleton';
 
 const SIDES = [1, -1] as const;
+/** Draws nothing and hides nothing; what wears it still throws a shadow. */
+const UNSEEN = new THREE.MeshStandardMaterial({ colorWrite: false, depthWrite: false });
 
 export class Figure {
   readonly group = new THREE.Group();
@@ -27,6 +29,9 @@ export class Figure {
   private readonly skis = SIDES.map(skiMesh);
   private readonly poles = SIDES.map(() => poleMesh());
   private gear: Gear = 'board';
+  /** What is on or behind the head, and so round the eye of a rider seen from inside: hidden there, the shadow kept. */
+  private readonly headgear: { mesh: GearMesh; material: GearMesh['material'] }[] = [];
+  private headless = false;
 
   constructor() {
     const cut = clothes();
@@ -44,6 +49,7 @@ export class Figure {
     on(BONE.head, headMesh());
     for (const mesh of goggleMeshes()) on(BONE.head, mesh);
     on(BONE.chest, packMesh());
+    this.headgear.push(...this.carried.map(({ mesh }) => ({ mesh, material: mesh.material })));
     SIDES.forEach((side, i) => {
       this.fists.push(gloveMesh(side, true));
       this.hands.push(gloveMesh(side, false));
@@ -67,8 +73,21 @@ export class Figure {
   setGear(gear: Gear): void {
     this.gear = gear;
     for (const { mesh, gear: of } of this.carried) mesh.visible = !of || of === gear;
+    if (this.headless) for (const { mesh } of this.headgear) mesh.visible = false;
     this.board.visible = gear === 'board';
     for (const part of [...this.skis, ...this.poles]) part.visible = gear === 'skis';
+  }
+
+  /**
+   * Takes the head, goggles and pack out of the picture, or puts them back: the eye is where they are. `shadow`: they
+   * are left there unseen, so the shadow on the snow keeps its head.
+   */
+  setHeadless(headless: boolean, shadow = false): void {
+    this.headless = headless && !shadow;
+    for (const { mesh, material } of this.headgear) {
+      mesh.visible = !this.headless;
+      mesh.material = headless && shadow ? UNSEEN : material;
+    }
   }
 
   /** How bone `i` has moved what it carries from the stance the clothes are cut in. */

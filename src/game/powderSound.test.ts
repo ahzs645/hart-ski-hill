@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { landing, windLevels } from './powderSound';
+import { airLevels, landing, windLevels } from './powderSound';
 import type { SoundFrame } from './coldSmokeSound';
 
 const glide: SoundFrame = {
@@ -25,6 +25,25 @@ describe('dynamic wind', () => {
     expect(windLevels({ ...glide, wind: 16, skid: 1 }, 0).rush).toBeLessThan(full.rush);
     expect(windLevels({ ...glide, wind: 10 }, 0).rush).toBeLessThan(full.rush);
     expect(windLevels({ ...glide, wind: 16, contact: false, airborne: true }, 0).rush).toBeCloseTo(.65 * (.12 + .095));
+  });
+});
+
+describe('the air of the hill', () => {
+  it('is there standing still and on a lift, and gives way to speed', () => {
+    const still = airLevels({ ...glide, run: false, speed: 0 });
+    expect(still.open).toBeGreaterThan(.05);
+    expect(airLevels({ ...glide, speed: 3, contact: false }).open).toBeCloseTo(still.open);
+    expect(airLevels(glide).open).toBeLessThan(still.open * .4);
+  });
+
+  it('blows harder in worse weather, and trees keep it off and sigh', () => {
+    const still = { ...glide, speed: 0 };
+    expect(airLevels({ ...still, weatherWind: 1.9 }).open).toBeGreaterThan(1.5 * airLevels(still).open);
+    const woods = airLevels({ ...still, forest: 1 });
+    expect(woods.open).toBeLessThan(airLevels(still).open);
+    expect(airLevels(still).trees).toBe(0);
+    expect(woods.trees).toBeGreaterThan(.03);
+    expect(windLevels({ ...glide, wind: 16, forest: 1 }, 0).rush).toBeLessThan(.7 * windLevels({ ...glide, wind: 16 }, 0).rush);
   });
 });
 

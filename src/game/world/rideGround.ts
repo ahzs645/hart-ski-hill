@@ -15,6 +15,8 @@ const BODY_M = 0.35;
 
 /** A tree's top and crown in one picture. */
 type Drawn = { heightM: number; crownM: number };
+/** How far the branches reach from the middle: the crown as the pictures draw it, a little wider than surveyed. */
+const drawn = ({ heightM, crownM }: Drawn) => ({ heightM, crownM: crownM * 1.25 });
 type Spot = { x: number; z: number; reach: number; bare: boolean; own: Drawn; full: Drawn };
 
 /** How near a rider in the air comes to a tree's middle at `up` metres from its foot: the trunk's reach, less where the crown closes in to its tip. */
@@ -88,7 +90,7 @@ export function createRideGround(
           }
         }
       }
-      return hit && { x: hit.x, z: hit.z, reach: hitReach, heightM: hit[picture].heightM, bare: hit.bare };
+      return hit && { x: hit.x, z: hit.z, reach: hitReach, ...drawn(hit[picture]), bare: hit.bare };
     },
   };
 }

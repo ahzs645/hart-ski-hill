@@ -1,4 +1,5 @@
-/** Soft powder. The CC0 recordings and how to rebuild them are in NOTICE.md. */
+/** Soft powder. The CC0 recordings and how to rebuild them are in NOTICE.md; the echoes off the trees and the snow
+ * coming off one are written after First Tracks (src/audio/forest.py), Copyright (c) 2026 Robin Witzner, MIT: NOTICE.md. */
 import type { SoundFrame } from './coldSmokeSound';
 import bank from './powder.mp3?inline';
 import { clips } from './powderClips';
@@ -6,9 +7,11 @@ import { clips } from './powderClips';
 const sat = (x: number) => Math.max(0, Math.min(1, x));
 type Clip = (typeof clips)[keyof typeof clips];
 
-export async function decodePowder(ctx: BaseAudioContext): Promise<AudioBuffer> {
-  // Both Vite and the offline Field WebView bundle the same data URI.
-  const bytes = Uint8Array.from(atob(bank.slice(bank.indexOf(',') + 1)), c => c.charCodeAt(0));
+export const decodePowder = (ctx: BaseAudioContext) => decodeClips(ctx, bank);
+
+/** Both Vite and the offline Field WebView bundle the same data URI. */
+export async function decodeClips(ctx: BaseAudioContext, uri: string): Promise<AudioBuffer> {
+  const bytes = Uint8Array.from(atob(uri.slice(uri.indexOf(',') + 1)), c => c.charCodeAt(0));
   return ctx.decodeAudioData(bytes.buffer);
 }
 
@@ -18,13 +21,28 @@ export function windLevels(state: SoundFrame, cut: number) {
   const speed = state.run ? state.speed : 0;
   const airspeed = Math.min(1.15, (state.wind ?? speed) / 16);
   const fade = .5 - .5 * Math.cos(Math.PI * sat((speed * 3.6 - 25) / 25));
-  const gate = fade * (1 - Math.min(.82, .58 * cut + .72 * state.skid));
+  // Among trees it blows less.
+  const gate = fade * (1 - Math.min(.82, .58 * cut + .72 * state.skid)) * (1 - .45 * sat(state.forest));
   const rush = .12 * airspeed ** 2;
   return {
     breeze: .4 * .30 * airspeed ** 1.4 * gate,
     rush: state.run && state.airborne ? .65 * (rush + .095) : .4 * rush * gate,
   };
 }
+
+/** The hill's own air: what is left to hear standing at the top or riding a lift, and under the slowest skiing.
+ * It gives way to the wind of going fast (`windLevels`). Trees keep some of it off and sigh with the rest. */
+export function airLevels(state: SoundFrame) {
+  const slow = 1 - .8 * sat((state.speed * 3.6 - 15) / 40);
+  const blowing = Math.min(1.6, Math.max(.4, state.weatherWind)) ** 1.5;
+  const trees = sat(state.forest);
+  return { open: .085 * blowing * slow * (1 - .5 * trees), trees: .05 * blowing * slow * trees };
+}
+
+/** What comes back of the rider's own noise from the trunks around: each a little later, duller and from another side. */
+const ECHOES = [[.024, -.7], [.041, .75], [.067, -.2]] as const;
+/** As loud as this in thick forest, beside the noise itself. */
+const ECHO_LEVEL = .3;
 
 export function landing(impact: number, airTime: number, across = 0) {
   const force = sat(impact / 5);
@@ -41,7 +59,7 @@ export function landing(impact: number, airTime: number, across = 0) {
   };
 }
 
-function loop(bus: GainNode, buffer: AudioBuffer, [start, end]: Clip) {
+function loop(bus: AudioNode, buffer: AudioBuffer, [start, end]: Clip) {
   const ctx = bus.context;
   const source = new AudioBufferSourceNode(ctx, { buffer, loop: true, loopStart: start, loopEnd: end });
   const volume = new GainNode(ctx, { gain: 0 });
@@ -58,16 +76,39 @@ export class PowderSound {
   private readonly drift;
   private readonly breeze;
   private readonly rush;
+  private readonly open;
+  private readonly sigh;
+  /** All that the rider makes of the snow; what the trees send back is taken from here. */
+  private readonly own: GainNode;
+  private readonly echo: GainNode;
   private poleSide = 1;
 
   constructor(private readonly bus: GainNode, private readonly buffer: AudioBuffer, wind: boolean) {
     this.wind = new GainNode(bus.context, { gain: wind ? 1 : 0 });
     this.wind.connect(bus);
-    this.glide = loop(bus, buffer, clips.glide);
-    this.edge = loop(bus, buffer, clips.edge);
-    this.drift = loop(bus, buffer, clips.drift);
+    const ctx = bus.context;
+    this.own = new GainNode(ctx);
+    this.own.connect(bus);
+    this.echo = new GainNode(ctx, { gain: 0 });
+    this.echo.connect(bus);
+    const dull = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2200, Q: .5 });
+    this.own.connect(dull);
+    for (const [delayTime, pan] of ECHOES)
+      dull.connect(new DelayNode(ctx, { delayTime, maxDelayTime: .1 })).connect(new StereoPannerNode(ctx, { pan })).connect(this.echo);
+    this.glide = loop(this.own, buffer, clips.glide);
+    this.edge = loop(this.own, buffer, clips.edge);
+    this.drift = loop(this.own, buffer, clips.drift);
     this.breeze = loop(this.wind, buffer, clips.breeze);
     this.rush = loop(this.wind, buffer, clips.rush);
+    // The same recordings again, slower, for the air of the hill: far off in the open, higher in the branches.
+    const far = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 620, Q: .5 });
+    const boughs = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 480, Q: .5 });
+    far.connect(this.wind);
+    boughs.connect(this.wind);
+    this.open = loop(far, buffer, clips.breeze);
+    this.sigh = loop(boughs, buffer, clips.rush);
+    this.open.rate.value = .8;
+    this.sigh.rate.value = .9;
   }
 
   update(s: SoundFrame, t: number): void {
@@ -91,12 +132,17 @@ export class PowderSound {
     const wind = windLevels(s, cut);
     this.breeze.gain.setTargetAtTime(wind.breeze, t, .09);
     this.rush.gain.setTargetAtTime(wind.rush, t, .07);
+    // Slow: a gust swells and goes.
+    const air = airLevels(s);
+    this.open.gain.setTargetAtTime(air.open, t, .5);
+    this.sigh.gain.setTargetAtTime(air.trees, t, .5);
+    this.echo.gain.setTargetAtTime(ECHO_LEVEL * sat(s.forest), t, .3);
   }
 
   private play([start, end]: Clip, t: number, gain: number, playbackRate: number, pan = 0): void {
     const ctx = this.bus.context;
     const source = new AudioBufferSourceNode(ctx, { buffer: this.buffer, playbackRate });
-    source.connect(new GainNode(ctx, { gain })).connect(new StereoPannerNode(ctx, { pan })).connect(this.bus);
+    source.connect(new GainNode(ctx, { gain })).connect(new StereoPannerNode(ctx, { pan })).connect(this.own);
     source.start(t, start, end - start);
   }
 
@@ -114,9 +160,16 @@ export class PowderSound {
     volume.gain.setValueAtTime(0, t);
     volume.gain.linearRampToValueAtTime(.42 * slide, t + .035);
     volume.gain.linearRampToValueAtTime(0, end);
-    source.connect(volume).connect(new StereoPannerNode(ctx, { pan })).connect(this.bus);
+    source.connect(volume).connect(new StereoPannerNode(ctx, { pan })).connect(this.own);
     source.start(t, clips.edge[0]);
     source.stop(end);
+  }
+
+  /** A tree lets its snow go: it slides off the boughs, then lands beneath them. */
+  shed(pan: number, loud: number, t: number): void {
+    this.play(clips.scatter, t, .5 * loud, .62, pan);
+    this.play(clips.scatter, t + .22, .42 * loud, .5, pan * .8);
+    this.play(clips.impact, t + .55, .3 * loud, .6, pan * .8);
   }
 
   pushOff(strength: number, t: number): void {

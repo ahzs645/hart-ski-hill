@@ -37,7 +37,7 @@ export interface RideGround {
    * The nearest tree the rider is inside of, or within `margin` metres of, if any, as tall as the picture shows it. With
    * a height `y` (feet, in the air), only one whose top reaches that high, with the reach it has there.
    */
-  treeAt(x: number, z: number, margin?: number, y?: number): { x: number; z: number; reach: number; heightM: number; bare: boolean } | null;
+  treeAt(x: number, z: number, margin?: number, y?: number): { x: number; z: number; reach: number; heightM: number; crownM?: number; bare: boolean } | null;
   rails: Rail[];
 }
 

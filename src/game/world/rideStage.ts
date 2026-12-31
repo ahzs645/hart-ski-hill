@@ -10,6 +10,7 @@ import { Rider, type Gear } from '../rider';
 import { MOBILE_FARTHEST_M, MOBILE_START, type RideDetail } from '../rideQuality';
 import {
   RIDE_LENS,
+  type BareCrown,
   type Point3,
   type RideConditions,
   type RideRenderer,
@@ -178,6 +179,10 @@ export class RideStage implements RideRenderer {
     rim?.material.color.copy(atmosphere.haze).lerp(atmosphere.horizon, 0.5);
   }
 
+  setBare(crowns: readonly BareCrown[]): void {
+    this.forest.setBare(crowns);
+  }
+
   setField(field: RunField): void {
     this.ground.setField(field);
   }
@@ -186,8 +191,9 @@ export class RideStage implements RideRenderer {
     this.rider.setGear(gear);
   }
 
-  showRider(shown: boolean): void {
+  showRider(shown: boolean, headless = false): void {
     this.rider.group.visible = shown;
+    this.rider.figure.setHeadless(headless, true);
   }
 
   setRoute(line: readonly Point3[] | null): void {
@@ -237,16 +243,18 @@ export class RideStage implements RideRenderer {
   }
 
   draw(view: RideViewpoint): void {
-    const { eye, target, rider, riderInView, fovDegrees = RIDE_LENS.verticalFovDegrees, lamp } = view;
+    const { eye, target, rider, riderInView, fovDegrees = RIDE_LENS.verticalFovDegrees, nearM = RIDE_LENS.nearM, rollDegrees = 0, lamp } = view;
     const others = this.world.others.shown(view, this.people.most);
     this.people.update(others);
     this.moving.update(view, others.towed);
-    if (Math.abs(this.camera.fov - fovDegrees) > 0.02) {
+    if (Math.abs(this.camera.fov - fovDegrees) > 0.02 || this.camera.near !== nearM) {
       this.camera.fov = fovDegrees;
+      this.camera.near = nearM;
       this.camera.updateProjectionMatrix();
     }
     this.camera.position.set(eye.x, eye.y, eye.z);
     this.camera.lookAt(this.target.set(target.x, target.y, target.z));
+    if (rollDegrees) this.camera.rotateZ((-rollDegrees * Math.PI) / 180);
     this.sky.position.copy(this.camera.position);
     this.stars.follow(this.camera.position, performance.now() / 1000);
     this.lamp.set(lamp);

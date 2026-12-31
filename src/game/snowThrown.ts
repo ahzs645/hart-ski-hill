@@ -41,11 +41,14 @@ const some = (from: number, to: number) => from + Math.random() * (to - from);
 /** Bits a second at full effort: the cloud, and the grains and crystals in it. */
 const MIST_RATE = 250;
 const GRIT_RATE = 620;
+const LUMP_RATE = 46;
+/** How large a broken piece is, metres: most are small. */
+const lump = () => 0.028 + 0.028 * Math.random() ** 2;
 
 export class SnowThrown {
   private mistDue = 0;
   private gritDue = 0;
-  private breathWait = 2;
+  private lumpsDue = 0;
   private glitterDue = 0;
 
   constructor(private readonly toss: Throw) {}
@@ -80,12 +83,15 @@ export class SnowThrown {
         r.vx * carried - fz * side * out * (fine ? 1.25 : 1),
         up * (fine ? 1.3 : 1),
         r.vz * carried + fx * side * out * (fine ? 1.25 : 1),
-        fine ? 0.26 + 0.16 * r.powder + 0.1 * effort : kind === 'grain' ? some(0.016, 0.04) : some(0.01, 0.018),
+        fine ? 0.26 + 0.16 * r.powder + 0.1 * effort : kind === 'grain' ? some(0.016, 0.04) : kind === 'lump' ? lump() : some(0.01, 0.018),
         kind,
       );
     };
     for (; this.mistDue >= 1; this.mistDue -= 1) bit('mist');
     for (; this.gritDue >= 1; this.gritDue -= 1) bit(Math.random() < 0.55 ? 'grain' : 'glint');
+    // Soft snow breaks as well as it blows: pieces of it, off the edges and out of the trench.
+    this.lumpsDue += effort * LUMP_RATE * r.powder * dt;
+    for (; this.lumpsDue >= 1; this.lumpsDue -= 1) bit('lump');
   }
 
   /** The gear, or the rider, driven into the snow at `impact` m/s: it goes out sideways from under them. */
@@ -105,7 +111,7 @@ export class SnowThrown {
           r.vx * some(0.2, 0.6) - fz * side * out + fx * along * 0.8,
           some(0.5, 3.4) * (0.35 + hard),
           r.vz * some(0.2, 0.6) + fx * side * out + fz * along * 0.8,
-          kind === 'mist' ? 0.22 + 0.26 * hard : kind === 'grain' ? some(0.016, 0.05) : some(0.01, 0.018),
+          kind === 'mist' ? 0.22 + 0.26 * hard : kind === 'grain' ? some(0.016, 0.05) : kind === 'lump' ? lump() : some(0.01, 0.018),
           kind,
         );
       }
@@ -113,6 +119,7 @@ export class SnowThrown {
     bits(12 + 70 * hard, 'mist');
     bits(20 + 130 * hard, 'grain');
     bits(20 + 90 * hard, 'glint');
+    bits(34 * hard * r.powder, 'lump');
   }
 
   /** What a branch lets go beside the rider: `side` right positive. */
@@ -143,6 +150,9 @@ export class SnowThrown {
         x + Math.sin(round) * out, y + top * (1 - 0.7 * down), z + Math.cos(round) * out,
         some(-0.3, 0.3), some(-2.6, -0.4), some(-0.3, 0.3), fine ? some(0.35, 0.65) : some(0.016, 0.032), fine ? 'mist' : 'glint',
       );
+      // The load of a branch comes down in pieces with it.
+      if (i % 6 === 0)
+        this.toss(x + Math.sin(round) * out, y + top * (1 - 0.7 * down), z + Math.cos(round) * out, some(-0.5, 0.5), some(-3, -1), some(-0.5, 0.5), lump(), 'lump');
     }
   }
 
@@ -153,20 +163,17 @@ export class SnowThrown {
     for (let i = 0; i < 12; i++)
       this.toss(
         x, r.y + 0.03, z, r.vx * 0.3 + some(-0.7, 0.7), some(0.5, 1.7), r.vz * 0.3 + some(-0.7, 0.7),
-        i < 3 ? 0.1 : some(0.01, 0.025), i < 3 ? 'mist' : 'grain',
+        i < 3 ? 0.2 : some(0.01, 0.025), i < 3 ? 'mist' : 'grain',
       );
   }
 
-  /** Standing about in the cold: a breath every few seconds, from `y` metres up. */
-  breathe(dt: number, r: Throwing, mouthM = 1.5): void {
-    this.breathWait -= dt;
-    if (this.breathWait > 0) return;
-    this.breathWait = some(2.8, 4);
+  /** One breath out into the cold, `hard` 0 to 1, from `mouthM` metres up. */
+  breathe(hard: number, r: Throwing, mouthM = 1.5, aheadM = 0.28): void {
     const fx = Math.sin(r.heading);
     const fz = Math.cos(r.heading);
-    for (let i = 0; i < 5; i++) {
-      const puff = some(0.3, 0.9);
-      this.toss(r.x + fx * 0.28, r.y + mouthM, r.z + fz * 0.28, r.vx + fx * puff, some(0.1, 0.35), r.vz + fz * puff, 0.09, 'mist');
+    for (let i = 0; i < 4 + 5 * hard; i++) {
+      const puff = some(0.3, 0.9) * (1 + hard);
+      this.toss(r.x + fx * aheadM, r.y + mouthM, r.z + fz * aheadM, r.vx + fx * puff, some(0.1, 0.35), r.vz + fz * puff, 0.09, 'mist');
     }
   }
 
